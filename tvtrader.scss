@@ -1,0 +1,960 @@
+@import "../scss/vars";
+
+body[data-route="tvtrader"] {
+  main {
+    visibility: unset;
+    padding-bottom: 0 !important;
+    overflow-y: hidden !important;
+
+    .alert-container {
+      .alerts {
+        display: none;
+      }
+      .alert-popup-container.over {
+        position: relative;
+
+        .alert-popup {
+          background: #4094e8;
+          box-shadow: none;
+        }
+
+        .alert-popup-title {
+          white-space: nowrap;
+          color: #fff;
+        }
+        .alert-popup-content {
+          color: #000;
+        }
+      }
+    }
+
+    .breadcrumbs {
+      display: none;
+    }
+
+    section {
+      max-width: 100%;
+    }
+
+    .content {
+      padding-bottom: 0 !important;
+    }
+
+    .page-container {
+      display: flex;
+    }
+
+    iframe {
+      height: calc(100vh - 172px) !important;
+      border-right: 4px solid #e0e3eb;
+      width: 100%;
+      transition: all 0.5s;
+    }
+
+    .watchlist-container {
+      position: relative;
+      width: 0px;
+      background: #fff;
+      height: calc(100vh - 172px) !important;
+
+      .watchlist-toggler {
+        position: absolute;
+        width: 38px;
+        height: 38px;
+        top: 42px;
+        left: -42px;
+        border-radius: 4px;
+        cursor: pointer;
+
+        svg {
+          width: 36px;
+          height: 36px;
+          fill: #fff;
+          stroke: #888;
+        }
+      }
+
+      .watchlist {
+        opacity: 0;
+        transition: all 0.5s;
+        height: 100%;
+        display: flex;
+        flex-direction: column;
+
+        .wl-symbols-container {
+          display: none;
+          flex: 1;
+          width: 100%;
+          overflow-y: auto;
+
+          &.no-input {
+            display: block;
+          }
+        }
+        .wl-favourites-container {
+          flex: 1;
+          width: 100%;
+          height: calc(100% - 42px);
+
+          .favourites-table {
+            height: 100%;
+
+            &.waiting {
+              // opacity: 0.9;
+              pointer-events: none;
+            }
+
+            .favourites-table-header {
+              display: flex;
+              font-size: 12px;
+              padding: 22px 8px;
+
+              > div {
+                flex: 1;
+                padding: 4px;
+              }
+            }
+            .favourites-table-body {
+              height: calc(100% - 60px);
+              overflow-y: auto;
+
+              .favourite {
+                display: flex;
+                font-size: 14px;
+
+                .favourite-volume,
+                .fav-price-label,
+                .favourite-spread,
+                .fav-price-way {
+                  display: none;
+                }
+
+                @include desktop-hover {
+                  background: #f5f5f5;
+                }
+
+                &.quick-trade {
+                  position: relative;
+                  border-top: 4px solid #e0e3eb;
+                  border-bottom: 4px solid #e0e3eb;
+                  background: #fff;
+                  height: 108px;
+
+                  .favourite-volume {
+                    position: absolute;
+                    display: block;
+                    bottom: 4px;
+                    left: 4px;
+                    right: 2px;
+
+                    .order-volume {
+                      margin-top: 0;
+                      gap: 4px;
+
+                      .input-volume {
+                        height: 26px;
+                        box-shadow: none;
+                        border-radius: 6px;
+                      }
+                      .form-input-controls {
+                        height: 26px;
+                        position: relative;
+                        display: flex;
+
+                        .volume-plus {
+                          position: relative;
+                          height: 100%;
+                          top: unset;
+                          left: unset;
+                          right: unset;
+                          bottom: unset;
+                          width: unset;
+                          border-radius: 6px 0 0 6px;
+                          flex: 1;
+                        }
+                        .volume-minus {
+                          position: relative;
+                          height: 100%;
+                          top: unset;
+                          left: unset;
+                          right: unset;
+                          bottom: unset;
+                          width: unset;
+                          flex: 1;
+                        }
+                        .select-volume {
+                          position: relative;
+                          height: 100%;
+                          top: unset;
+                          left: unset;
+                          right: unset;
+                          bottom: unset;
+                          border-radius: 6px 0 0 6px;
+                          width: 32%;
+                        }
+                        .over-select {
+                          border-radius: 0 6px 6px 0;
+                          height: 100%;
+                          width: 32%;
+                        }
+                      }
+                    }
+                  }
+
+                  .fav-price-button {
+                    color: #000;
+                    font-family: "Lekton", monospace;
+                    font-size: 14px;
+                  }
+
+                  .fav-price-label {
+                    position: absolute;
+                    display: block;
+                    bottom: 8px;
+                    left: 12px;
+                    font-weight: 900;
+                    // color: #f23645;
+                    color: #fff;
+                  }
+
+                  .fav-price-way {
+                    position: absolute;
+                    display: block;
+                    bottom: 0px;
+                    right: 4px;
+
+                    svg path {
+                      stroke: #f23645;
+                    }
+                  }
+
+                  .favourite-bid {
+                    cursor: pointer;
+                    position: relative;
+                    background: #fba8af;
+                    margin: 4px 2px;
+                    padding-top: 8px;
+                    border-radius: 6px;
+
+                    @include desktop-hover {
+                      background: #f23645;
+
+                      .fav-price-way {
+                        svg path {
+                          stroke: #fba8af;
+                        }
+                      }
+                    }
+                  }
+                  .favourite-spread {
+                    display: block;
+                    pointer-events: none;
+                    position: absolute;
+                    border-radius: 6px;
+                    background: #fff;
+                    padding: 2px 4px;
+                    right: 66px;
+                    z-index: 1;
+                    top: 45px;
+                    width: 50px;
+                    text-align: center;
+                    color: #777;
+                    font-family: "Lekton", monospace;
+                    font-size: 13px;
+                  }
+                  .favourite-ask {
+                    cursor: pointer;
+                    position: relative;
+                    background: #90d5c9;
+                    margin: 4px 2px;
+                    padding-top: 8px;
+                    border-radius: 6px;
+                    
+                    @include desktop-hover {
+                      background: #089981;
+
+                      .fav-price-way {
+                        svg path {
+                          stroke: #90d5c9;
+                        }
+                      }
+                    }
+
+                    .fav-price-label {
+                      // color: #089981;
+                      left: unset;
+                      right: 12px;
+                    }
+                    .fav-price-way {
+                      right: unset;
+                      left: 4px;
+
+                      svg path {
+                        stroke: #089981;
+                      }
+                    }
+
+                  }
+                }
+
+                > div {
+                  flex: 1;
+                  padding: 12px 8px;
+                }
+                .favourite-name {
+                  font-weight: 700;
+                  position: relative;
+                }
+                .fav-price-button {
+                  padding: 4px;
+                  font-family: "Lekton", monospace;
+                  font-size: 14px;
+                  font-weight: 700;
+                  background: #fff;
+                  border-radius: 6px;
+                  color: #999;
+                  display: inline-block;
+                  width: 100%;
+                  
+                  &[data-change="up"] {
+                    color: #089981;
+                  }
+                  &[data-change="down"] {
+                    color: #f23645;
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+
+      .wl-search-container {
+        display: flex;
+        gap: 4px;
+
+        .form-input.symbol-search {
+          margin: 0;
+          padding: 4px;
+          flex-direction: row;
+          gap: 4px;
+        }
+        input.input {
+          height: 34px;
+        }
+        .search-button {
+          width: 34px;
+          height: 34px;
+          flex: 0 0 34px;
+          display: flex;
+          align-items: center;
+          justify-content: center;
+
+          svg {
+            width: 30px;
+            height: 30px;
+
+            path {
+              stroke: #888;
+            }
+          }
+        }
+      }
+
+      .wl-filter-container,
+      .wl-symbols-container {
+        height: calc(100% - 42px);
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        padding-top: 16px;
+
+        .all-symbol,
+        .list-symbol {
+          display: flex;
+          flex-wrap: nowrap;
+          flex-direction: row;
+          padding: 4px 8px;
+          font-size: 9px;
+          justify-content: space-between;
+
+          @include desktop-hover {
+            background: #eee;
+          }
+          &.hide {
+            display: none;
+          }
+
+          .all-symbol-ticker,
+          .list-symbol-ticker {
+            font-size: 14px;
+            font-weight: 700;
+          }
+          .all-symbol-switch,
+          .list-symbol-switch {
+            display: flex;
+            align-items: center;
+          }
+          .switch-checkbox {
+            .slider {
+              background-color: #ddd;
+            }
+
+            input:checked+.slider {
+              background-color: #90d5c9;
+            }
+            
+            @include desktop-hover {
+              .slider {
+                background-color: #bbb;
+              }
+
+              input:checked+.slider {
+                background-color: #089981;
+              }
+            }
+          }
+        }
+
+        .symbols-category {
+          display: flex;
+          flex-direction: column;
+
+          .symbols-category-name {
+            display: flex;
+            font-weight: 500;
+            font-size: 16px;
+            align-items: center;
+            justify-content: space-between;
+            padding: 12px 8px;
+
+            span.back {
+              display: none;
+            }
+
+            span.slash {
+              opacity: 0.4;
+            }
+          }
+          .symbols-category-list {
+            display: none;
+            flex: 1;
+            height: calc(100% - 42px);
+            overflow-y: auto;
+            margin-top: 16px;
+          }
+
+          @include desktop-hover {
+            background: #e3e4e6;
+          }
+
+          &.hide:not(.always-opened) {
+            display: none;
+          }
+
+          &.always-opened,
+          &.opened {
+            height: 100%;
+
+            @include desktop-hover {
+              background: initial;
+            }
+
+            span.name {
+              padding-left: 30px;
+            }
+            span.back {
+              display: block;
+              font-size: 30px;
+              position: absolute;
+            }
+            .symbols-category-list {
+              display: block;
+            }
+          }
+        }
+      }
+    }
+  
+    &.trade-bar-content {
+      iframe {
+        height: calc(100vh - 172px - 280px - 38px) !important;
+        transition: all 0.5s;
+      }
+      .watchlist-container {
+        height: calc(100vh - 172px - 280px - 38px) !important;
+      }
+    }
+
+    &.watchlist-content {
+      iframe {
+        width: calc(100% - 270px) !important;
+        transition: all 0.5s;
+      }
+      .watchlist-container {
+        width: 270px;
+        transition: all 0.5s;
+      }
+      .watchlist {
+        opacity: 1;
+        transition: all 0.5s;
+      }
+    }
+
+    select.trading-account {
+      margin-top: 0;
+      height: 40px;
+    }
+    select.order-type {
+      margin-top: 0;
+      height: 34px;
+    }
+  }
+}
+
+html.mobile {
+  body[data-route="tvtrader"] {
+    .content {
+      padding: 0 !important;
+    }
+  }
+}
+
+.form-input.special-group {
+  margin-top: 0px !important;
+  gap: 0 !important;
+
+  input {
+    height: 40px;
+  }
+
+  .form-input-label {
+    z-index: 1;
+    position: absolute;
+    top: -10px;
+    left: 10px;
+    background: #fff;
+  }
+}
+
+.form-select-group .form-select .form-select-icon {
+  top: 8px;
+}
+
+.account-bar {
+  display: flex;
+  gap: 10px;
+  justify-content: space-between;
+  align-items: center;
+  padding: 8px;
+  padding-bottom: 0;
+  border-bottom: 1px solid #e0e3eb;
+  background: #fff;
+  font-family: sans-serif;
+}
+
+.loss {
+  color: #d71a47 !important;
+  font-weight: bold !important;
+}
+
+.stats {
+  display: flex;
+  gap: 16px;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+
+  .stat {
+    display: flex;
+    flex-direction: column;
+
+    .stat-label {
+      font-size: 14px;
+    }
+    .stat-value {
+      color: #089981;
+      font-weight: 700;
+    }
+  }
+}
+
+.account-info {
+  display: flex;
+  align-items: center;
+  padding: 4px 4px;
+  font-size: 14px;
+  flex: 0 0 250px;
+}
+
+.trade-bar {
+  padding: 8px;
+  display: none;
+
+  &.collapsed {
+    display: block;
+
+    .form-button.hide {
+      display: none;
+    }
+    .tab-content {
+      height: 0;
+      transition: height 0.5s;
+    }
+  }
+  &.expanded {
+    display: block;
+
+    .form-button.hide {
+      display: block;
+    }
+
+    .tab-content {
+      padding-top: 8px;
+      height: 318px;
+      overflow: auto;
+      transition: height 0.5s;
+    }
+  }
+
+  .form-buttons {
+    display: flex;
+    gap: 8px;
+    flex-direction: row;
+    justify-content: space-between;
+
+    .form-buttons-left {
+      display: flex;
+      gap: 8px;
+      flex-direction: row;
+    }
+
+    .form-button {
+      padding: 4px 8px;
+      margin-top: 0;
+    }
+  }
+}
+
+.trade-table {
+  width: 100%;
+  border-collapse: collapse;
+  background-color: #fff;
+  text-align: center;
+
+  th {
+    border: 1px solid #999;
+    padding: 8px;
+    color: #777;
+    font-size: 14px;
+    font-weight: 300;
+    background-color: #f5f5f5;
+    text-transform: uppercase;
+    white-space: nowrap;
+  }
+  td {
+    border: 1px solid #ccc;
+    padding: 8px;
+    font-weight: 300;
+    font-size: 13px;
+    white-space: nowrap;
+
+    &[data-type="position"] {
+      padding: unset;
+    }
+
+    &.updatable {
+      font-family: "Lekton", monospace;
+    }
+  }
+  tbody {
+    tr {
+      @include desktop-hover {
+        background: #e3e4e6;
+      }
+    }
+  }
+  .income {
+    color: #089981;
+    font-weight: bold;
+  }
+
+  .buy {
+    color: #089981;
+    font-weight: normal;
+    text-transform: uppercase;
+  }
+  .sell {
+    color: #d71a47;
+    font-weight: normal;
+    text-transform: uppercase;
+  }
+  .action-button  {   
+    height: 20px;
+    margin-bottom: 0px;
+    cursor: pointer;
+
+    &.modify {
+      height: 24px;
+      margin-bottom: -2px;
+      width: 30px;
+      margin-left: 8px;
+
+      &.position {
+        height: unset;
+        width: unset;
+        background: #ccc;
+        padding: 6px;
+        margin: 1px;
+        display: inline-block;
+      }
+    }
+
+    &.close {
+      height: 24px;
+      margin-bottom: -2px;
+      width: 30px;
+      margin-left: 8px;
+
+      &.position {
+        height: unset;
+        width: unset;
+        background: #fcc001;
+        padding: 6px;
+        margin: 1px;
+        display: inline-block;
+      }
+    }
+  }
+}
+
+.order-dialog {
+  max-width: 500px;
+
+  .form-input {
+    flex-direction: row;
+    margin-top: 4px;
+    align-items: center;
+
+    .form-input-label {
+      width: 130px;
+      line-height: 16px;
+    }
+    .form-select-group {
+      width: 100%;
+    }
+    input {
+      height: 34px;
+    }
+  }
+
+  .switch-checkbox {
+    .slider {
+      background-color: #ddd;
+    }
+
+    input:checked+.slider {
+      background-color: #90d5c9;
+    }
+    
+    @include desktop-hover {
+      .slider {
+        background-color: #bbb;
+      }
+
+      input:checked+.slider {
+        background-color: #089981;
+      }
+    }
+  }
+
+
+  .form-buttons {
+    margin-top: 4px;
+
+    .form-button {
+      width: 100%;
+      height: 40px;
+      display: flex;
+      align-items: center;
+      gap: 16px;
+      font-weight: 700;
+      color: #fff;
+
+      span {
+        color: #333;
+        font-weight: 300;
+      }
+
+      &.modify {
+        background: #90d5c9;
+        justify-content: center;
+        align-items: center;
+
+        @include desktop-hover {
+          background: #089981;
+        }
+      }
+      &.cancel {
+        background: #fba8af;
+        justify-content: center;
+        align-items: center;
+
+        @include desktop-hover {
+          background: #f23645;
+        }
+      }
+      &.market-buy {
+        background: #90d5c9;
+        flex-direction: row-reverse;
+      }
+      &.market-sell {
+        background: #fba8af;
+      }
+      &.pending-place {
+        justify-content: center;
+        align-items: center;
+
+        &.pending-buy {
+          background: #90d5c9;
+
+          @include desktop-hover {
+            background: #089981;
+          }
+        }
+        &.pending-sell {
+          background: #fba8af;
+
+          @include desktop-hover {
+            background: #f23645;
+          }
+        }
+      }
+    }
+  }
+  .enable-disable {
+    display: flex;
+    width: 100%;
+    align-items: center;
+    gap: 4px;
+  }
+  .hidden {
+    display: none !important;
+  }
+  .invalid {
+    background: #ddd !important;
+    pointer-events: none;
+  }
+}
+
+.complex-input .volume-plus {
+  position: absolute;
+  top: 0;
+  right: 95px;
+  width: 48px;
+  height: 34px;
+  border: 1px solid #9ca3af;
+  display: flex;
+  cursor: pointer;
+  align-items: center;
+  justify-content: center;
+
+  svg {
+    height: 20px;
+  }
+}
+.complex-input .volume-minus {
+  position: absolute;
+  top: 0;
+  right: 48px;
+  width: 48px;
+  height: 34px;
+  border: 1px solid #9ca3af;
+  border-left: none;
+  display: flex;
+  cursor: pointer;
+  align-items: center;
+  justify-content: center;
+
+  svg {
+    height: 20px;
+  }
+}
+.complex-input .select-volume {
+  position: absolute;
+  right: 0;
+  width: 47px;
+  height: 34px;
+  top: 0;
+  border-radius: 8px;
+  cursor: pointer;
+  border: none;
+  outline: none;
+}
+.complex-input .over-select {
+  display: flex;
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 48px;
+  height: 34px;
+  border-radius: 0 8px 8px 0;
+  border: 1px solid #9ca3af;
+  justify-content: center;
+  align-items: center;
+  background: #fff;
+  border-left: none;
+  cursor: pointer;
+  pointer-events: none;
+
+  @include desktop-hover {
+    background: #fcc001;
+  }
+}  
+.complex-input .volume-plus,
+.complex-input .volume-minus,
+.complex-input .price-plus,
+.complex-input .price-minus {
+  @include desktop-hover {
+    background: #fcc001;
+  }
+}
+.complex-input .price-minus {
+  @include desktop-hover {  
+    border-top-right-radius: 8px;
+    border-bottom-right-radius: 8px;
+    border: 1px solid #9ca3af;
+    border-left: none;
+  }
+}
+.complex-input .price-plus {
+  position: absolute;
+  top: 0;
+  right: 48px;
+  width: 48px;
+  height: 34px;
+  border: 1px solid #9ca3af;
+  display: flex;
+  cursor: pointer;
+  align-items: center;
+  justify-content: center;
+
+  svg {
+    height: 20px;
+  }
+}
+.complex-input .price-minus {
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 48px;
+  height: 34px;
+  display: flex;
+  cursor: pointer;
+  align-items: center;
+  justify-content: center;
+
+  svg {
+    height: 20px;
+  }
+}
+

@@ -1,0 +1,3416 @@
+<%- contentFor('css')%>
+<link rel="stylesheet" href="<%= electricity.url('/stylesheets/pages/tvtrader.css') %>">
+<%- contentFor('body')%>
+<script src="/charting_library/charting_library.standalone.js"></script>
+<main>
+    <article>
+        <%- include('_partials/breadcrumbs.ejs')%>
+        <% 
+            let allAccounts = (pageData?.success || [])
+            let accountsSidNick = {}
+            allAccounts.map(a => accountsSidNick[a.login] = a.customFields?.custom_nickname)
+            const getAccountName = (name) => accountsSidNick[name] || name
+            // const filtered = (pageData?.success || []).filter(data => data.type.platform === 'orTrader' || data.type.platform === 'mt5' || data.type.platform === 'mt4')
+            const filtered = (pageData?.success || []).filter(data => data.type.platform === 'orTrader' || data.type.platform === 'mt5')
+            const grouped = filtered.reduce((groups, account) => {
+                const groupKey = account.type.title
+                groups[groupKey] = groups[groupKey] || []
+                groups[groupKey].push(account)
+                return groups
+            }, {})
+            const available = Object.entries(grouped).map(([title, accounts]) => {
+                accounts.sort((a, b) => {
+                    const balanceA = Number(a.balance)
+                    const balanceB = Number(b.balance)
+                    if (balanceA !== balanceB) return balanceB - balanceA
+                    return new Date(a.createdAt) - new Date(b.createdAt)
+                })
+                return { title, accounts }
+            }).sort((a, b) => a.title.localeCompare(b.title, undefined, { sensitivity: 'base' }))
+        %>
+        <section class="content">
+            <div class="account-bar">
+                <div class="account-info">
+                    <div class="form-input form-group special-group">
+                        <div class="form-input-label">Trading Account</div>
+                        <div class="form-select-group">
+                            <div class="form-select">
+                                <select class="_select_x trading-account" autocomplete="off">
+                                    <option x value='' selected></option>
+                                    <% available.forEach(group => { %>
+                                    <optgroup label="<%- group.title %>">
+                                        <% group.accounts.forEach(a => {  %>
+                                        <option data-id="<%-a.loginSid%>"
+                                            data-values="<%-a.balance.toFixed(2)%>_<%-a.credit.toFixed(2)%>_<%-a.equity.toFixed(2)%>_<%-a.margin.toFixed(2)%>_<%-a.marginFree.toFixed(2)%>_<%-a.marginLevel.toFixed(2)%>_<%-a.currency%>_<%-a.type.title%>"
+                                            data-label="<%-getAccountName(a.login)%>" value="<%-a.loginSid%>">
+                                            <%-a.type.platform%> <%-getAccountName(a.login)%>
+                                            (<%-a.currency%> <%-a.equity.toFixed(2)%>)
+                                        </option>
+                                        <% }) %>
+                                    </optgroup>
+                                    <% }) %>
+                                </select>
+                                <img alt="selectDropdown" class="form-select-icon down"
+                                    src="<%= electricity.url('/images/side-menu/chevron-down.svg') %>" />
+                                <input required class="data-value" name="login" placeholder="please choose" type="text"
+                                    autocomplete="off" />
+                                <input hidden id="currency" data-key="currency" data-type="input" value="" />
+                            </div>
+                        </div>
+                    </div>
+                </div>
+                <div class="stats"></div>
+            </div>
+            <div class="page-container" id="tv_chart_container"></div>
+            <div class="trade-bar">
+                <div class="form-buttons">
+                    <div class="form-buttons-left">
+                        <div class="form-button primary trade">Trade</div>
+                        <div class="form-button secondary orders">Orders</div>
+                        <div class="form-button secondary positions">Positions</div>
+                        <div class="form-button secondary deals">History</div>
+                    </div>
+                    <div class="form-buttons-right">
+                        <div class="form-button secondary hide">Hide</div>
+                    </div>
+                </div>
+                <div class="tab-content"></div>
+            </div>
+        </section>
+    </article>
+</main>
+<script async type="module">
+    import Datafeed from "/javascripts/tv/datafeed.js"
+    import { makeApiRequest } from '/javascripts/tv/helpers.js'
+    import { subscribePrice, emitPrice, getNextBarTime, getSessions, inSession } from '/javascripts/tv/streaming.js'
+    const sleep = (timeToDelay) => new Promise((resolve) => setTimeout(resolve, timeToDelay))
+
+    let globalUpdateInterval = setInterval(async () => {
+		let sessions = getSessions(window.currentSymbol)
+		if (/*!inSession(sessions) || */window.connectionLost || !window.lastBarTime) {
+			return
+		}
+		const lastBarTime = Math.floor(window.lastBarTime / 1000)
+		const nextBarTime = getNextBarTime(lastBarTime, window.currentResolution || '1')
+		// collect symbols for bulk request last price
+		let favourites = window.watchlistActive ? window.favourites : []
+		let symbolsToRequest = {}
+		symbolsToRequest[window.currentSymbol?.Symbol] = 1
+		let tradeData = window.currentTradeData
+		if (tradeData?.map) {
+			if (window.currentTradeSection === 'orders' || window.currentTradeSection === 'positions') {
+				tradeData.map(r => symbolsToRequest[r.Symbol] = 1)
+			}
+		}
+		favourites.map(f => symbolsToRequest[f] = 1)
+		const data = await makeApiRequest('tick', Object.keys(symbolsToRequest).join(','), lastBarTime, nextBarTime, 0, window.currentResolution)
+		if (!data) return
+		/*
+			data.success = [
+				0: 1760525400	datetime in seconds
+				1: 112520.26	open
+				2: 112571.94	high
+				3: 112454.22	low
+				4: 112493		close
+				5: 1232			volume
+				6: 112520.99	ask
+				7: 112493		bid
+				8: 279.9		spread
+				9: 2			digits
+				10: "-0.44"		daily change in %
+			]
+		*/
+		emitPrice('WL', data?.success)
+    }, 300)
+
+    window.watchlistActive = false
+    var loginSid = "<%-$req.query.loginSid%>"
+    let layout = null
+    let visibilityInterval = null
+    window.session = "<%- $req.user?.session?.accessToken %>"
+    // restore chart settings from localstorage (if present)
+    let savedLayout = localStorage.getItem('oneroyal_trader_chart')
+    if (savedLayout) {
+        layout = JSON.parse(savedLayout)
+        localStorage.removeItem('oneroyal_trader_chart')
+    }
+    const initChart = () => {
+        const codeSvg = (style) =>
+            `<svg style="${style}" width="18" height="18" viewBox="0 0 18 18" fill="none" xmlns="http://www.w3.org/2000/svg"><path fill-rule="evenodd" clip-rule="evenodd" d="M6.93556 4.5061L3.43556 8.5061L3.00342 8.99998L3.43556 9.49386L6.93556 13.4939L8.06443 12.5061L4.99657 8.99998L8.06443 5.49386L6.93556 4.5061ZM11.0644 13.4939L14.5644 9.49386L14.9966 8.99998L14.5644 8.5061L11.0644 4.5061L9.93556 5.49386L13.0034 8.99998L9.93556 12.5061L11.0644 13.4939Z" fill="currentColor"/></svg>`;
+        const customCSS = `
+        div[data-name="list-item-title"] {
+            text-transform: none !important;
+        }      
+        .apply-overflow-tooltip {
+            text-transform: none !important;
+        }
+        .flag-oRSs8UQo {
+            width: 1px !important;
+            height: 1px !important;
+            text-transform: none !important;
+        }
+        #documentation-toolbar-button {
+            all: unset;
+            position: relative;
+            color: #FFF;
+            font-size: 14px;
+            font-weight: 400;
+            line-height: 18px;
+            letter-spacing: 0.15408px;
+            padding: 5px 12px;
+            border-radius: 80px;
+            background: #2962FF;
+            cursor: pointer;
+        }
+        #documentation-toolbar-button:hover {
+            background: #1E53E5;
+        }
+        #documentation-toolbar-button:active {
+            background: #1948CC;
+        }
+        #theme-toggle {
+            display: flex;
+            flex-direction: row;
+            align-items: center;
+            gap: 12px;
+        }
+        .switcher {
+            display: inline-block;
+            position: relative;
+            flex: 0 0 auto;
+            width: 38px;
+            height: 20px;
+            vertical-align: middle;
+            z-index: 0;
+            -webkit-tap-highlight-color: transparent;
+        }
+
+        .switcher input {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            opacity: 0;
+            z-index: 1;
+            cursor: default;
+        }
+
+        .switcher .thumb-wrapper {
+            display: block;
+            border-radius: 20px;
+            position: relative;
+            z-index: 0;
+            width: 100%;
+            height: 100%;
+        }
+
+        .switcher .track {
+            position: absolute;
+            left: 0;
+            top: 0;
+            width: 100%;
+            height: 100%;
+            border-radius: 20px;
+            background-color: #a3a6af;
+        }
+
+        #theme-switch:checked + .thumb-wrapper .track {
+            background-color: #2962ff;
+        }
+
+        .switcher .thumb {
+            display: block;
+            width: 14px;
+            height: 14px;
+            border-radius: 14px;
+            transition-duration: 250ms;
+            transition-property: transform;
+            transition-timing-function: ease-out;
+            transform: translate(3px, 3px);
+            background: #ffffff;
+        }
+
+        [dir=rtl] .switcher .thumb {
+            transform: translate(-3px, 3px);
+        }
+
+        .switcher input:checked + .thumb-wrapper .thumb {
+            transform: translate(21px, 3px);
+        }
+
+        [dir=rtl] .switcher input:checked + .thumb-wrapper .thumb {
+            transform: translate(-21px, 3px);
+        }
+
+        #documentation-toolbar-button:focus-visible:before,
+        .switcher:focus-within:before {
+            content: '';
+            display: block;
+            position: absolute;
+            top: -2px;
+            right: -2px;
+            bottom: -2px;
+            left: -2px;
+            border-radius: 16px;
+            outline: #2962FF solid 2px;
+        }
+
+        /* hide the chart bottom blue notification */
+        div[class^="container-"] div[class^="centerElement-"] {
+            display: none;
+        }
+
+        /* hide the chart timezone button
+        div:has(>div>button[data-name="time-zone-menu"]) {
+            display: none;
+        }
+        */
+    `
+
+        function getParameterByName(name) {
+            name = name.replace(/[\[]/, '\\[').replace(/[\]]/, '\\]')
+            var regex = new RegExp('[\\?&]' + name + '=([^&#]*)'),
+                results = regex.exec(location.search)
+            return results === null ? '' : decodeURIComponent(results[1].replace(/\+/g, ' '))
+        }
+
+        const cssBlob = new Blob([customCSS], {
+            type: "text/css"
+        })
+        const cssBlobUrl = URL.createObjectURL(cssBlob)
+
+        const el = document.querySelector('div[data-name="list-item-title"]');
+
+        const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone
+
+        const isDark = false // window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches
+        const theme = getParameterByName('theme') || (isDark ? 'dark' : 'light')
+        var widget = (window.tvWidget = new TradingView.widget({
+            debug: false,
+            fullscreen: true,
+            symbol: 'BTCUSD',
+            interval: '1',
+            //   timeframe: '1D',
+            // timezone: timezone,
+			timezone: 'Etc/UTC',
+            container: 'tv_chart_container',
+            datafeed: Datafeed,
+            library_path: '/charting_library/',
+            locale: getParameterByName('lang') || 'en',
+            custom_css_url: cssBlobUrl,
+            disabled_features: [
+                // 'use_localstorage_for_settings',
+                'header_compare',
+                'header_undo_redo',
+                // 'header_saveload',
+                `uppercase_instrument_names`,
+                // 'timezone_menu',
+            ],
+            enabled_features: [
+                'use_localstorage_for_settings',
+                // 'save_chart_properties_to_local_storage',
+                'chart_template_storage',
+                // 'study_templates',
+                'drawing_templates',
+                'pre_post_market_sessions',
+                'show_symbol_logos',
+                'show_exchange_logos',
+                'seconds_resolution',
+                // 'custom_resolutions', // datafeed doesn't support this
+                'secondary_series_extend_time_scale',
+                'show_percent_option_for_right_margin',
+                'display_data_mode',
+                'items_favoriting',
+                // 'disable_resolution_rebuild',
+                'request_only_visible_range_on_reset',
+            ],
+            overrides: {
+                // 'mainSeriesProperties.sessionId': 'extended',
+
+
+            },
+            // snapshot_url: 'https://www.tradingview.com/snapshot/', // only works on TradingView servers
+            // charts_storage_url: 'https://saveload.tradingview.com',
+            // charts_storage_api_version: '1.1',
+            // client_id: 'tradingview.com',
+            // user_id: 'public_user_id',
+            theme: theme,
+            settings_adapter: {
+                // initialSettings: {
+                //     "symbolWatermark": '{ "visibility": "true", "color": "rgba(244, 67, 54, 0.25)" }',
+                //     "trading.Broker": '{"qty": {"AAPL": 10, "NasdaqNM:AAPL": 10}, "orderType": {"NasdaqNM:AAPL": 3}}',
+                // },
+                setValue: function (key, value) {
+                    // console.log(`set value: ${key} ${value}`);
+                },
+                removeValue: function (key) {
+                    // console.log(`remove value: ${key}`);
+                },
+            },
+
+            // save_load_adapter: {
+            //     storageKeys: {
+            //         charts: "tv_charts",
+            //         studyTemplates: "tv_studyTemplates",
+            //         drawingTemplates: "tv_drawingTemplates",
+            //         chartTemplates: "tv_chartTemplates",
+            //         drawings: "tv_drawings"
+            //     },
+
+            //     getAllCharts() {
+            //         return Promise.resolve(loadFromStorage(this.storageKeys.charts, []))
+            //     },
+
+            //     removeChart(id) {
+            //         let charts = loadFromStorage(this.storageKeys.charts, [])
+            //         const index = charts.findIndex(c => c.id === id)
+            //         if (index !== -1) {
+            //             charts.splice(index, 1)
+            //             saveToStorage(this.storageKeys.charts, charts)
+            //             return Promise.resolve()
+            //         }
+            //         return Promise.reject()
+            //     },
+
+            //     saveChart(chartData) {
+            //         let charts = loadFromStorage(this.storageKeys.charts, [])
+            //         if (!chartData.id) {
+            //             chartData.id = Math.random().toString()
+            //         } else {
+            //             charts = charts.filter(c => c.id !== chartData.id)
+            //         }
+            //         const savedChartData = {
+            //             ...chartData,
+            //             id: chartData.id,
+            //             timestamp: Math.round(Date.now() / 1000)
+            //         }
+            //         charts.push(savedChartData)
+            //         saveToStorage(this.storageKeys.charts, charts)
+            //         return Promise.resolve(chartData.id)
+            //     },
+
+            //     getChartContent(id) {
+            //         const charts = loadFromStorage(this.storageKeys.charts, [])
+            //         const chart = charts.find(c => c.id === id)
+            //         return chart ? Promise.resolve(chart.content) : Promise.reject()
+            //     },
+
+            //     getAllStudyTemplates() {
+            //         return Promise.resolve(loadFromStorage(this.storageKeys.studyTemplates, []))
+            //     },
+
+            //     saveStudyTemplate(studyTemplateData) {
+            //         let templates = loadFromStorage(this.storageKeys.studyTemplates, [])
+            //         templates = templates.filter(t => t.name !== studyTemplateData.name)
+            //         templates.push(studyTemplateData)
+            //         saveToStorage(this.storageKeys.studyTemplates, templates)
+            //         return Promise.resolve()
+            //     },
+
+            //     getStudyTemplateContent(studyTemplateData) {
+            //         const templates = loadFromStorage(this.storageKeys.studyTemplates, [])
+            //         const t = templates.find(x => x.name === studyTemplateData.name)
+            //         return t ? Promise.resolve(t.content) : Promise.reject()
+            //     },
+
+            //     removeStudyTemplate(studyTemplateData) {
+            //         let templates = loadFromStorage(this.storageKeys.studyTemplates, [])
+            //         const index = templates.findIndex(x => x.name === studyTemplateData.name)
+            //         if (index !== -1) {
+            //         templates.splice(index, 1)
+            //         saveToStorage(this.storageKeys.studyTemplates, templates)
+            //         return Promise.resolve()
+            //         }
+            //         return Promise.reject()
+            //     },
+
+            //     getDrawingTemplates() {
+            //         const drawings = loadFromStorage(this.storageKeys.drawingTemplates, [])
+            //         return Promise.resolve(drawings.map(d => d.name))
+            //     },
+
+            //     saveDrawingTemplate(toolName, templateName, content) {
+            //         let drawings = loadFromStorage(this.storageKeys.drawingTemplates, [])
+            //         drawings = drawings.filter(d => d.name !== templateName)
+            //         drawings.push({ name: templateName, content })
+            //         saveToStorage(this.storageKeys.drawingTemplates, drawings)
+            //         return Promise.resolve()
+            //     },
+
+            //     loadDrawingTemplate(toolName, templateName) {
+            //         const drawings = loadFromStorage(this.storageKeys.drawingTemplates, [])
+            //         const d = drawings.find(x => x.name === templateName)
+            //         return d ? Promise.resolve(d.content) : Promise.reject()
+            //     },
+
+            //     removeDrawingTemplate(toolName, templateName) {
+            //         let drawings = loadFromStorage(this.storageKeys.drawingTemplates, [])
+            //         const index = drawings.findIndex(d => d.name === templateName)
+            //         if (index !== -1) {
+            //             drawings.splice(index, 1)
+            //             saveToStorage(this.storageKeys.drawingTemplates, drawings)
+            //             return Promise.resolve()
+            //         }
+            //         return Promise.reject()
+            //     },
+
+            //     async getAllChartTemplates() {
+            //         const templates = loadFromStorage(this.storageKeys.chartTemplates, [])
+            //         const templateNames = templates.map(template => template.name)
+            //         return templateNames                 
+            //     },
+
+            //     async saveChartTemplate(templateName, content) {
+            //         let templates = loadFromStorage(this.storageKeys.chartTemplates, [])
+            //         const existing = templates.find(t => t.name === templateName)
+            //         if (existing) {
+            //             existing.content = content
+            //         } else {
+            //             templates.push({ name: templateName, content })
+            //         }
+            //         saveToStorage(this.storageKeys.chartTemplates, templates)
+            //     },
+
+            //     async getChartTemplateContent(templateName) {
+            //         const templates = loadFromStorage(this.storageKeys.chartTemplates, [])
+            //         const found = templates.find(x => x.name === templateName)
+            //         return found ? { content: structuredClone(found.content) } : {}
+            //     },
+
+            //     saveLineToolsAndGroups(layoutId, chartId, state) {
+            //         const drawings = loadFromStorage(this.storageKeys.drawings, {})
+            //         const key = this._getDrawingKey(layoutId, chartId)
+            //         if (!drawings[key]) drawings[key] = {}
+
+            //         for (let [id, s] of state.sources) {
+            //             if (s === null) {
+            //                 delete drawings[key][id]
+            //             } else {
+            //                 drawings[key][id] = s
+            //             }
+            //         }
+            //         saveToStorage(this.storageKeys.drawings, drawings)
+            //         return Promise.resolve()
+            //     },
+
+            //     loadLineToolsAndGroups(layoutId, chartId, requestType, requestContext) {
+            //         const drawings = loadFromStorage(this.storageKeys.drawings, {})
+            //         const rawSources = drawings[this._getDrawingKey(layoutId, chartId)]
+            //         if (!rawSources) return null
+            //         const sources = new Map(Object.entries(rawSources))
+            //         return Promise.resolve({ sources })
+            //     },
+
+            //     _getDrawingKey(layoutId, chartId) {
+            //         return `${layoutId}/${chartId}`
+            //     }
+            // }
+        }))
+
+        function saveToStorage(key, value) {
+            localStorage.setItem(key, JSON.stringify(value))
+        }
+
+        function loadFromStorage(key, defaultValue) {
+            try {
+                const raw = localStorage.getItem(key)
+                return raw ? JSON.parse(raw) : defaultValue
+            } catch (e) {
+                return defaultValue
+            }
+        }
+
+        const createOrder = async (data) => {
+            const orderLine = await tvWidget.activeChart().createOrderLine()
+            let min = toLots(window.currentSymbol.VolumeMin)
+            orderLine
+                .setTooltip(data.text)
+                .setModifyTooltip("Modify order")
+                .setCancelTooltip("Cancel order")
+                .onMove(function () {
+                    this.setText("onMove called");
+                })
+                .onModify("onModify called", function (text) {
+                    this.setText(text);
+                })
+                .onCancel("onCancel called", function (text) {
+                    this.setText(text);
+                    this.remove()
+                    // console.log(this)
+                })
+                .setPrice(data.price)
+                .setText(data.text)
+                .setQuantity(min);
+        }
+
+        widget.onChartReady(async () => {
+            if (layout) {
+                widget.load(layout)
+            }
+
+            // let canvas = await widget.takeClientScreenshot()
+            // $(canvas).on('touchstart', (e) => {
+            //     console.log('touchstart', e)
+            // })
+            // $(canvas).on('touchend', (e) => {
+            //     console.log('touchend', e)
+            // })
+
+            widget.activeChart().onSymbolChanged().subscribe(null, async (symbol) => {
+                let sym = availableSymbols.find(s => s.Symbol === symbol.name)
+                window.currentSymbol = sym
+                $('.trade-bar .form-button.hide').click()
+                await sleep(2000)
+                $('.favourites-table').toggleClass('waiting', false)
+            })
+
+            await window.constructFavourites()
+
+            widget.onContextMenu(function (time, price) {
+                let cp = parseFloat(window.currentPrice)
+                let position = price > cp ? 1 : 0
+                let digits = Number(window.currentSymbol.Digits || 0)
+                // let point = parseFloat(window.currentSymbol.Point)
+                // let points = 0
+                let order1 = null
+                let order2 = null
+                let order3 = null
+                let order4 = null
+                let order5 = null
+                let order6 = null
+                if (position === 1) {
+                    // points = ((price - cp) / point).toFixed(0)
+                    order1 = `Market BUY at ${cp.toFixed(digits)}`
+                    order2 = `Market SELL at ${cp.toFixed(digits)}`
+                    order3 = `BUY STOP for ${price.toFixed(digits)}`
+                    order4 = `SELL LIMIT for ${price.toFixed(digits)}`
+                    order5 = `Market BUY & TP at ${price.toFixed(digits)}`
+                    order6 = `Market SELL & SL at ${price.toFixed(digits)}`
+                } else {
+                    // points = ((cp - price) / point).toFixed(0)
+                    order1 = `Market SELL at ${cp.toFixed(digits)}`
+                    order2 = `Market BUY at ${cp.toFixed(digits)}`
+                    order3 = `SELL STOP for ${price.toFixed(digits)}`
+                    order4 = `BUY LIMIT for ${price.toFixed(digits)}`
+                    order5 = `Market SELL & TP at ${price.toFixed(digits)}`
+                    order6 = `Market BUY & SL at ${price.toFixed(digits)}`
+                }
+                let data = {
+                    cp: cp,
+                    time: time,
+                    price: price,
+                    position: position,
+                    symbol: window.currentSymbol
+                }
+
+                return [
+                    {
+                        position: "top",
+                        text: 'TRADE',
+                        click: () => {
+                            $('.form-button.trade').click()
+                        }
+                    },
+                    // {
+                    //     position: "top",
+                    //     text: order1,
+                    //     click: () => {
+                    //         console.log(order1, data)
+
+                    //         data.text = order1
+                    //         createOrder(data)
+                    //     }
+                    // },
+                    // {
+                    //     position: "top",
+                    //     text: order2,
+                    //     click: () => {
+                    //         console.log(order2)
+                    //     }
+                    // },
+                    // {
+                    //     text: "-",
+                    //     position: "top"
+                    // },
+                    // {
+                    //     position: "top",
+                    //     text: order3,
+                    //     click: () => {
+                    //         console.log(orderb)
+                    //     }
+                    // },
+                    // {
+                    //     position: "top",
+                    //     text: order4,
+                    //     click: () => {
+                    //         console.log(orders)
+                    //     }
+                    // },
+                    // {
+                    //     text: "-",
+                    //     position: "top"
+                    // },
+                    // {
+                    //     position: "top",
+                    //     text: order5,
+                    //     click: () => {
+                    //         console.log(order3)
+                    //     }
+                    // },
+                    // {
+                    //     position: "top",
+                    //     text: order6,
+                    //     click: () => {
+                    //         console.log(order4)
+                    //     }
+                    // },
+                    {
+                        text: "-",
+                        position: "top"
+                    },
+                    {
+                        text: "-Paste"
+                    },
+                    {
+                        text: "-Lock vertical cursor line by time"
+                    },
+                    {
+                        text: "-Hide marks on bars"
+                    },
+                    // {
+                    //     position: "bottom",
+                    //     text: "Bottom menu item",
+                    //     click: function() { alert("Third item clicked.") }
+                    // }
+                ]
+            })
+
+            // Switch between Classic and other type symbols
+            let chartSymbol = widget.activeChart().symbol()
+            window.availableSymbols = null
+            if (window.tradingAccountData?.AvailableSymbols?.success?.length) {
+                availableSymbols = window.tradingAccountData.AvailableSymbols.success
+            }
+            if (availableSymbols) {
+                let presentCurrentInAvailable = availableSymbols.find(s => s.Symbol === chartSymbol)
+                if (!presentCurrentInAvailable) {
+                    if (chartSymbol.endsWith('s')) { // Classic
+                        let probablySymbol = chartSymbol.slice(0, -1)
+                        let presentProbablyInAvailable = availableSymbols.find(s => s.Symbol ===
+                            probablySymbol)
+                        if (presentProbablyInAvailable) {
+                            window.currentSymbol = presentProbablyInAvailable
+                            widget.activeChart().setSymbol(presentProbablyInAvailable.Symbol)
+                        }
+                    } else {
+                        let presentTransformedInAvailable = availableSymbols.find(s => s.Symbol
+                            .startsWith(
+                                chartSymbol))
+                        if (presentTransformedInAvailable) {
+                            window.currentSymbol = presentTransformedInAvailable
+                            widget.activeChart().setSymbol(presentTransformedInAvailable.Symbol)
+                        }
+                    }
+                } else {
+                    window.currentSymbol = presentCurrentInAvailable
+                }
+            }
+
+            let lastVisibilityState = 'visible'
+            const checkVisibility = () => {
+                if (window.connectionLost) {
+                    return
+                }
+
+                let state = document.visibilityState
+                if (state !== 'visible' && lastVisibilityState === 'visible') {
+                    // localStorage.setItem('oneroyal_trader_chart', JSON.stringify(layout))
+                } else if (state === 'visible' && lastVisibilityState !== 'visible') {
+                    try {
+                        widget.load(layout)
+                        $('.trade-bar .form-button.hide').click()
+                        // if ($('select._select_x.order-type').length) {
+                        //     setTimeout(() => {
+                        //         $('select._select_x.order-type').trigger('change')
+                        //     }, 500)
+                        // }
+                    } catch (e) {
+                        console.error(e.message)
+                        if (window.tvWidget) window.tvWidget.remove()
+                        initChart()
+                    }
+                }
+                lastVisibilityState = state
+
+                try {
+                    widget.save(lay => {
+                        layout = lay
+                    })
+                    localStorage.setItem('oneroyal_trader_chart', JSON.stringify(layout))
+                } catch (e) {}
+            }
+            if (visibilityInterval) clearInterval(visibilityInterval)
+            visibilityInterval = setInterval(checkVisibility, 1000)
+        })
+        // widget.headerReady().then(() => {
+        //     const themeToggleEl = widget.createButton({
+        //         useTradingViewStyle: false,
+        //         align: 'right',
+        //     })
+        //     themeToggleEl.dataset.internalAllowKeyboardNavigation = 'true'
+        //     themeToggleEl.id = 'theme-toggle'
+        //     themeToggleEl.innerHTML = `
+        //         <label for="theme-switch" id="theme-switch-label">Dark</label>
+        //         <div class="switcher">
+        //             <input type="checkbox" id="theme-switch" tabindex="-1">
+        //             <span class="thumb-wrapper">
+        //                 <span class="track"></span>
+        //                 <span class="thumb"></span>
+        //             </span>
+        //         </div>
+        //     `
+        //     themeToggleEl.title = 'Toggle theme'
+        //     const checkboxEl = themeToggleEl.querySelector('#theme-switch')
+        //     checkboxEl.checked = theme === 'dark'
+        //     checkboxEl.addEventListener('change', function () {
+        //         const themeToSet = this.checked ? 'dark' : 'light'
+        //         widget.changeTheme(themeToSet, {
+        //             disableUndo: true
+        //         })
+        //     })
+
+        //     const themeSwitchCheckbox = themeToggleEl.querySelector('#theme-switch')
+        //     const handleRovingTabindexMainElement = (e) => {
+        //         e.target.tabIndex = 0
+        //     }
+        //     const handleRovingTabindexSecondaryElement = (e) => {
+        //         e.target.tabIndex = -1
+        //     }
+
+        //     themeSwitchCheckbox.addEventListener('roving-tabindex:main-element',
+        //         handleRovingTabindexMainElement)
+        //     themeSwitchCheckbox.addEventListener('roving-tabindex:secondary-element',
+        //         handleRovingTabindexSecondaryElement)
+        // })
+        window.frames[0].focus()
+
+        $('.trade-bar').toggleClass('collapsed', true)
+    }
+
+    $(() => {
+        let tradingAccount = null
+        let tradingLoginSid = null
+        window.tradingAccountData = null
+        let tradingAccountStatsInterval = null
+        let tradeSectionInterval = null
+
+        $('body').on('change', '._select_x.trading-account', async function (e) {
+            e.preventDefault()
+            const val = $(this).val()
+            const $opt = $(this).find(`option[value="${val}"]`)
+            const label = $opt.attr('data-label')
+            const $input = $(this).closest('.form-select').find('input')
+            const data_values = $opt.attr('data-values')
+            const data = data_values.split('_')
+            let currency = data[6]
+            let type = data[7]
+            $input.attr('data-value', val)
+            $input.val(`${label} (${currency}) ${type}`)
+            tradingAccount = label
+            tradingLoginSid = val
+            localStorage.setItem('oneroyal_trader_account', val)
+            let $balance, $credit, $equity, $margin, $freemargin, $marginlevel, $profit
+            if (typeof data_values != 'undefined') {
+                $('.stats').html(`
+                <div class="stat"><div class="stat-label">Balance</div><div class="stat-value balance">${data[0]}</div></div>
+                <div class="stat"><div class="stat-label">Credit</div><div class="stat-value credit">${data[1]}</div></div>
+                <div class="stat"><div class="stat-label">Equity</div><div class="stat-value equity">${data[2]}</div></div>
+                <div class="stat"><div class="stat-label">Margin</div><div class="stat-value margin">${data[3]}</div></div>
+                <div class="stat"><div class="stat-label">Free</div><div class="stat-value freemargin">${data[4]}</div></div>
+                <div class="stat"><div class="stat-label">Level</div><div class="stat-value marginlevel">${data[5]}</div></div>
+                <div class="stat"><div class="stat-label">P/L</div><div class="stat-value profit">0.00</div></div>
+            `)
+                $balance = $('.stats .stat-value.balance')
+                $credit = $('.stats .stat-value.credit')
+                $equity = $('.stats .stat-value.equity')
+                $margin = $('.stats .stat-value.margin')
+                $freemargin = $('.stats .stat-value.freemargin')
+                $marginlevel = $('.stats .stat-value.marginlevel')
+                $profit = $('.stats .stat-value.profit')
+            } else {
+                $('.stats').html('')
+            }
+            let loginSid = $('select.trading-account').val()
+            let serverId = Number(loginSid.split('-')[0])
+            if (tradingAccount && serverId) {
+                const body = {
+                    loginSid: loginSid,
+                    session: window.session
+                }
+                let r1 = await internalRequest(`/tvtrader/account`, body)
+                if (r1?.success?.Login === tradingAccount || r1?.success?.Login === Number(tradingAccount)) {
+                    window.tradingAccountData = r1.success
+                    if (serverId >= 5) {
+                        let availableSymbols = window.tradingAccountData?.GroupData?.Symbols[0]?.Path
+                        if (availableSymbols) {
+                            const body = {
+                                loginSid: loginSid,
+                                availableSymbols: availableSymbols,
+                                session: window.session
+                            }
+                            let r2 = await internalRequest('/tvtrader/chart', body)
+                            window.tradingAccountData.AvailableSymbols = r2
+                            let r3 = await internalRequest('/tvtrader/timezone', body)
+                            window.tradingAccountData.ServerTimeZone = r3.success
+                            if (window.tvWidget) window.tvWidget.remove()
+                            initChart()
+                            window.watchlistActive = false
+                            $('main').removeClass('watchlist-content')
+                        } else {
+                            window.tradingAccountData = null
+                        }
+                    } else if (serverId < 5) {
+                        let group = window.tradingAccountData?.Group
+                        if (group) {
+                            const body = {
+                                loginSid: loginSid,
+                                availableSymbols: group,
+                                session: window.session
+                            }
+                            let r2 = await internalRequest('/tvtrader/chart', body)
+                            window.tradingAccountData.AvailableSymbols = r2
+                            let r3 = await internalRequest('/tvtrader/timezone', body)
+                            window.tradingAccountData.ServerTimeZone = r3.success
+                            if (window.tvWidget) window.tvWidget.remove()
+                            initChart()
+                            window.watchlistActive = false
+                            $('main').removeClass('watchlist-content')
+                        } else {
+                            window.tradingAccountData = null
+                        }
+                    }
+                } else {
+                    window.tradingAccountData = null
+                }
+            }
+            if (tradingAccountStatsInterval) clearInterval(tradingAccountStatsInterval)
+            tradingAccountStatsInterval = setInterval(async () => {
+                if (window.connectionLost) {
+                    return
+                }
+                if (tradingAccount && window.tradingAccountData) {
+                    const body = {
+                        loginSid: loginSid,
+                        session: window.session
+                    }
+                    let d = await internalRequest('/tvtrader/state', body)
+                    if (d?.success?.Login === tradingAccount) {
+                        $balance.text(d.success.Balance)
+                        $credit.text(d.success.Credit)
+                        $equity.text(d.success.Equity)
+                        $margin.text(d.success.Margin)
+                        $freemargin.text(d.success.MarginFree)
+                        $marginlevel.text(d.success.MarginLevel)
+                        $profit.text(d.success.Profit)
+                        if (Number(d.success.Profit) < 0) {
+                            $profit.toggleClass('loss', true)
+                        } else {
+                            $profit.toggleClass('loss', false)               
+                        }
+                    }
+                }
+            }, 1000)
+        })
+
+        const $accountSelect = $('._select_x.trading-account')
+        const savedAccount = localStorage.getItem('oneroyal_trader_account')
+        const availableAccounts = "<%- filtered.map(a => a.loginSid).join('~') %>".split('~')
+        if (loginSid && availableAccounts.includes(loginSid)) {
+            $accountSelect.val(loginSid).trigger('change')
+        } else if (savedAccount && availableAccounts.includes(savedAccount)) {
+            $accountSelect.val(savedAccount).trigger('change')
+        } else {
+            initChart()
+        }
+
+        let $tradeBar = $('.trade-bar')
+        let $main = $('main')
+        let $buttons = $('.trade-bar .form-button')
+        let $trade = $('.trade-bar .form-button.trade')
+        let $orders = $('.trade-bar .form-button.orders')
+        let $positions = $('.trade-bar .form-button.positions')
+        let $deals = $('.trade-bar .form-button.deals')
+        let $hide = $('.trade-bar .form-button.hide')
+
+        function formatDate(unix) {
+			let tz = window.tradingAccountData.ServerTimeZone * 60
+            const offset = tz // -new Date().getTimezoneOffset() * 60
+            const date = new Date((unix - offset) * 1000)
+            const year = date.getFullYear()
+            const month = String(date.getMonth() + 1).padStart(2, "0")
+            const day = String(date.getDate()).padStart(2, "0")
+            const hours = String(date.getHours()).padStart(2, "0")
+            const minutes = String(date.getMinutes()).padStart(2, "0")
+            const seconds = String(date.getSeconds()).padStart(2, "0")
+
+            return `${day}/${month}/${year} ${hours}:${minutes}:${seconds}`
+        }
+
+        function formatOrderTypeBySelection(selection) {
+            switch (selection) {
+                case 'market':
+                    return '?'
+                case 'buy':
+                    return '0'
+                case 'sell':
+                    return '1'
+                case 'buy-limit':
+                    return '2'
+                case 'sell-limit':
+                    return '3'
+                case 'buy-stop':
+                    return '4'
+                case 'sell-stop':
+                    return '5'
+                case 'buy-stop-limit':
+                    return '6'
+                case 'sell-stop-limit':
+                    return '7'
+                default:
+                    return ''
+            }
+        }
+
+        function formatOrderType(type) {
+            switch (type) {
+                case '?':
+                    return 'market'
+                case '0':
+                    return 'buy'
+                case '1':
+                    return 'sell'
+                case '2':
+                    return 'buy limit'
+                case '3':
+                    return 'sell limit'
+                case '4':
+                    return 'buy stop'
+                case '5':
+                    return 'sell stop'
+                case '6':
+                    return 'buy stop limit'
+                case '7':
+                    return 'sell stop limit'
+                default:
+                    return ''
+            }
+        }
+
+        function formatOrderState(state) {
+            switch (state) {
+                case '0':
+                    return 'started'
+                case '1':
+                    return 'placed'
+                case '2':
+                    return 'cancelled'
+                case '3':
+                    return 'partially filled'
+                case '4':
+                    return 'filled'
+                case '5':
+                    return 'rejected'
+                case '6':
+                    return 'expired'
+                default:
+                    return ''
+            }
+        }
+
+        function formatPositioAction(action) {
+            switch (action) {
+                case '0':
+                    return 'buy'
+                case '1':
+                    return 'sell'
+                default:
+                    return ''
+            }
+        }
+
+        function formatPositioActivation(activation) {
+            switch (activation) {
+                case '1':
+                    return 'stop loss'
+                case '2':
+                    return 'take profit'
+                case '3':
+                    return 'stop out'
+                default:
+                    return ''
+            }
+        }
+
+        function formatDealAction(action) {
+            switch (action) {
+                case '0':
+                    return 'buy'
+                case '1':
+                    return 'sell'
+                case '2':
+                    return 'balance'
+                case '3':
+                    return 'credit'
+                case '4':
+                    return 'charge'
+                case '5':
+                    return 'correction'
+                case '6':
+                    return 'bonus'
+                case '7':
+                    return 'commission'
+                case '8':
+                    return 'daily commission'
+                case '9':
+                    return 'monthly commission'
+                case '10':
+                    return 'daily agent commission'
+                case '11':
+                    return 'monthly agent commission'
+                case '12':
+                    return 'annual interest'
+                case '13':
+                    return 'cancelled buy'
+                case '14':
+                    return 'cancelled sell'
+                case '15':
+                    return 'dividend'
+                case '16':
+                    return 'franked dividend'
+                case '17':
+                    return 'tax'
+                case '18':
+                    return 'agent commission'
+                case '19':
+                    return 'stop out compensation'
+                case '20':
+                    return 'negative balance compensation'
+                default:
+                    return ''
+            }
+        }
+
+        function formatNumber(number, isVolume = false) {
+            if (isVolume) {
+                return `${Number(number) !== 0 ? (number / 10000).toFixed(2) : ''}`
+            } else {
+                return `${Number(number) !== 0 ? number : ''}`
+            }
+        }
+
+        function formatPrice(price, digits) {
+            return `${Number(price) !== 0 ? parseFloat(price).toFixed(digits) : ''}`
+        }
+
+        function renderTableWithHeader(section) {
+            let html
+            if (section === 'orders') {
+                html = `
+                    <table class="trade-table">
+                        <thead>
+                            <tr>
+                                <th>Symbol</th>
+                                <th>Ticket</th>
+                                <th>Open date</th>
+                                <th>Type</th>          
+                                <th>Volume</th>
+                                <th>Open price</th>
+                                <th>S / L</th>
+                                <th>T / P</th>
+                                <th>Market price</th>
+                                <th>Expiration</th> 
+                                <th>Comment</th>            
+                                <th>Actions</th>
+                            </tr>
+                        </thead>
+                        <tbody class="trade-body"></tbody>
+                    </table>
+                `
+            } else if (section === 'positions') {
+                html = `
+                    <table class="trade-table">
+                        <thead>
+                            <tr>
+                                <th>Symbol</th>
+                                <th>Ticket</th>
+                                <th>Open date</th>
+                                <th>Type</th>
+                                <th>Volume</th>
+                                <th>Open price</th>
+                                <th>S / L</th>
+                                <th>T / P</th>
+                                <th>Market price</th>
+                                <th>Swaps</th>
+                                <th>Comment</th>
+                                <th>Profit</th>
+                                <th>Actions</th>
+                            </tr>
+                        </thead>
+                        <tbody class="trade-body"></tbody>
+                    </table>
+                `
+            } else if (section === 'deals') {
+                html = `
+                    <table class="trade-table">
+                        <thead>
+                            <tr>
+                                <th>Ticket</th>
+                                <th>Order</th>
+                                <th>Symbol</th>
+                                <th>Open date</th>
+                                <th>Type</th>
+                                <th>Volume</th>
+                                <th>S / L</th>
+                                <th>T / P</th>
+                                <th>Price</th>
+                                <th>Commission</th>
+                                <th>Profit</th>
+                                <th>Comment</th>
+                            </tr>
+                        </thead>
+                        <tbody class="trade-body"></tbody>
+                    </table>
+                `
+            }
+
+            $(".tab-content").html(html)
+        }
+
+        // const channels = {
+        //     OP: new Set(),
+        //     SL: new Set(),
+        //     TP: new Set(),
+        //     VOL: new Set(),
+        //     SP: new Set(),
+        //     WL: new Set(),
+        // }
+
+        function toLots(t) {
+            return Number(t) / 10000
+        }
+
+        function toVolume(t) {
+            return Number(t) * 10000
+        }
+
+        // function emitPrice(channel, price, id = null) {
+        //     channels[channel].forEach(cb => cb(price, id))
+        // }
+
+        // function subscribePrice(channel, cb) {
+        //     channels[channel].add(cb)
+        //     return () => channels[channel].delete(cb)
+        // }
+
+        let unsubscribeViewOP = () => {}
+        let unsubscribeViewSP = () => {}
+        let unsubscribeViewSL = () => {}
+        let unsubscribeViewTP = () => {}
+
+        function renderOrderDialog(data = null) {
+            unsubscribeViewOP()
+            unsubscribeViewSP()
+            unsubscribeViewSL()
+            unsubscribeViewTP()
+
+            const symbol = window.currentSymbol
+            let priceDigits = symbol.Digits
+            let contract = parseFloat(symbol.ContractSize)
+            let min = toLots(symbol.VolumeMin)
+            let max = toLots(symbol.VolumeMax)
+            let step = toLots(symbol.VolumeStep)
+            let volumeDigits = (min).toString().split('.')
+            if (volumeDigits.length > 1) {
+                volumeDigits = volumeDigits[1].length
+            } else {
+                volumeDigits = 0
+            }
+            let vols = []
+            let base = min
+            let defaultVolume = min.toFixed(volumeDigits)
+            let defaultStep = step
+            for (let i = 0; i < 5; i++) {
+                let v1 = base
+                let v2 = base + step * 1
+                let v3 = base + step * 2
+                let v4 = base + step * 4
+                if (v1 <= max) vols.push(`<option value="${toVolume(v1)}">${v1.toFixed(volumeDigits)}</option>`)
+                if (v2 <= max) vols.push(`<option value="${toVolume(v2)}">${v2.toFixed(volumeDigits)}</option>`)
+                if (v3 <= max) vols.push(`<option value="${toVolume(v3)}">${v3.toFixed(volumeDigits)}</option>`)
+                if (v4 <= max) vols.push(`<option value="${toVolume(v4)}">${v4.toFixed(volumeDigits)}</option>`)
+                base *= 10
+                step *= 10
+            }
+
+            let html = `
+            <div class="order-dialog">
+                <form class="trade-form">
+                    <input x hidden name="modify_item" type="text" value=""/>
+                    <input x hidden name="modify_id" type="text" value=""/>
+                    <div x class="form-input form-group modify-order">
+                        <div class="form-input-label"></div>
+                        <input readonly class="input" name="modify_order" type="text" value=""/>
+                    </div>
+                    <div class="form-input form-group order-type">
+                        <div class="form-input-label">Order Type</div>
+                        <div class="form-select-group">
+                            <div class="form-select">
+                                <select class="_select_x order-type" name="selected-order-type" autocomplete="off">
+                                    <option x value='' selected></option>
+                                    <option data-label="Market Buy" value="buy">Market Buy</option>
+                                    <option data-label="Market Sell" value="sell">Market Sell</option>
+                                    <option data-label="Buy Limit" value="buy-limit">Buy Limit</option>
+                                    <option data-label="Sell Limit" value="sell-limit">Sell Limit</option>
+                                    <option data-label="Buy Stop" value="buy-stop">Buy Stop</option>
+                                    <option data-label="Sell Stop" value="sell-stop">Sell Stop</option>
+                                    <option data-label="Buy Stop Limit" value="buy-stop-limit">Buy Stop Limit</option>
+                                    <option data-label="Sell Stop Limit" value="sell-stop-limit">Sell Stop Limit</option>
+                                </select>
+                                <img alt="selectDropdown" class="form-select-icon down" src="<%= electricity.url('/images/side-menu/chevron-down.svg') %>" />
+                                <input required class="data-value" name="order-type" placeholder="please choose" type="text" autocomplete="off" />
+                            </div>
+                        </div>
+                    </div>
+                    <div class="form-input form-group order-volume complex-input" data-min="${min}" data-max="${max}" data-step="${defaultStep}" data-contract="${contract}">
+                        <div class="form-input-label">Volume</div>
+                        <input class="input-volume" name="volume" type="text" value="${defaultVolume}"></input>
+                        <div class="volume-plus">
+                            <svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+                                <path d="M6 15L12 9L18 15" stroke="#000000" stroke-width="2" stroke-linecap="round"
+                                    stroke-linejoin="round" />
+                            </svg>
+                        </div>
+                        <div class="volume-minus">
+                            <svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+                                <path d="M6 9L12 15L18 9" stroke="#000000" stroke-width="2" stroke-linecap="round"
+                                    stroke-linejoin="round" />
+                            </svg>
+                        </div>
+                        <select class="select-volume">
+                            ${vols.join('')}
+                        </select>
+                        <div class="over-select">
+                            <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 20 20" fill="none">
+                                <path
+                                    d="M10.0007 10.8327C10.4609 10.8327 10.834 10.4596 10.834 9.99935C10.834 9.53911 10.4609 9.16602 10.0007 9.16602C9.54041 9.16602 9.16732 9.53911 9.16732 9.99935C9.16732 10.4596 9.54041 10.8327 10.0007 10.8327Z"
+                                    stroke="#374151" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+                                <path
+                                    d="M15.834 10.8327C16.2942 10.8327 16.6673 10.4596 16.6673 9.99935C16.6673 9.53911 16.2942 9.16602 15.834 9.16602C15.3737 9.16602 15.0007 9.53911 15.0007 9.99935C15.0007 10.4596 15.3737 10.8327 15.834 10.8327Z"
+                                    stroke="#374151" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+                                <path
+                                    d="M4.16732 10.8327C4.62755 10.8327 5.00065 10.4596 5.00065 9.99935C5.00065 9.53911 4.62755 9.16602 4.16732 9.16602C3.70708 9.16602 3.33398 9.53911 3.33398 9.99935C3.33398 10.4596 3.70708 10.8327 4.16732 10.8327Z"
+                                    stroke="#374151" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+                            </svg>
+                        </div>                       
+                    </div>
+                    <div x class="form-input form-group execution-price complex-input">
+                        <div class="form-input-label">Execution Price</div>
+                        <input class="input" name="execution_price" type="text" />
+                        <div class="price-plus"><svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M6 15L12 9L18 15" stroke="#000000" stroke-width="2" stroke-linecap="round"stroke-linejoin="round" /></svg></div>
+                        <div class="price-minus"> <svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg"> <path d="M6 9L12 15L18 9" stroke="#000000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" /> </svg> </div>
+                    </div>
+                    <div x class="form-input form-group stop-price complex-input">
+                        <div class="form-input-label">Stop Price</div>
+                        <input class="input" name="stop_price" type="text" />
+                        <div class="price-plus"><svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M6 15L12 9L18 15" stroke="#000000" stroke-width="2" stroke-linecap="round"stroke-linejoin="round" /></svg></div>
+                        <div class="price-minus"> <svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg"> <path d="M6 9L12 15L18 9" stroke="#000000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" /> </svg> </div>
+                    </div>
+                    <div x class="form-input form-group stop-loss complex-input">
+                        <div class="form-input-label">Stop Loss</div>
+                        <div class="enable-disable">
+                            <div class="notification-block">
+                                <div class="label">
+                                    <label class="switch-checkbox">
+                                        <input type="checkbox" id="stop_loss">
+                                        <span class="slider"></span>
+                                    </label>
+                                </div>
+                            </div>
+                            <input disabled class="input" name="stop_loss" type="text" />
+                            <div class="price-plus"><svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M6 15L12 9L18 15" stroke="#000000" stroke-width="2" stroke-linecap="round"stroke-linejoin="round" /></svg></div>
+                            <div class="price-minus"> <svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg"> <path d="M6 9L12 15L18 9" stroke="#000000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" /> </svg> </div>
+                        </div>
+                    </div>
+                    <div x class="form-input form-group take-profit complex-input">
+                        <div class="form-input-label">Take Profit</div>
+                        <div class="enable-disable">
+                            <div class="notification-block">
+                                <div class="label">
+                                    <label class="switch-checkbox">
+                                        <input type="checkbox" id="take_profit">
+                                        <span class="slider"></span>
+                                    </label>
+                                </div>
+                            </div>
+                            <input disabled class="input" name="take_profit" type="text" />
+                            <div class="price-plus"><svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M6 15L12 9L18 15" stroke="#000000" stroke-width="2" stroke-linecap="round"stroke-linejoin="round" /></svg></div>
+                            <div class="price-minus"> <svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg"> <path d="M6 9L12 15L18 9" stroke="#000000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" /> </svg> </div>
+                        </div>
+                    </div>
+                    <div x class="form-input form-group expiration">
+                        <div class="form-input-label">Expiration</div>
+                        <div class="enable-disable">
+                            <div class="notification-block">
+                                <div class="label">
+                                    <label class="switch-checkbox">
+                                        <input type="checkbox" id="expiration">
+                                        <span class="slider"></span>
+                                    </label>
+                                </div>
+                            </div>
+                            <input disabled class="input" name="expiration" type="datetime-local" />
+                        </div>
+                    </div>
+                    <div x class="form-buttons market">
+                        <div class="form-button primary cta market-sell">SELL<span class="bid-price"></span></div>
+                        <div class="form-button primary cta market-buy">BUY<span class="ask-price"></span></div>
+                    </div>
+                    <div x class="form-buttons pending">
+                        <div class="form-button primary cta pending-place">PLACE ORDER</div>
+                    </div>
+                    <div x class="form-buttons modify">
+                        <div x class="form-button secondary cta cancel">CANCEL</div>
+                        <div class="form-button primary cta modify">MODIFY</div>
+                    </div>
+                </form>
+            </div>
+            `
+            $(".tab-content").html(html)
+            if (data && data.Symbol) {
+                const type = data.Type ? formatOrderType(data.Type) : formatPositioAction(data.Action)
+                let type_value = type.replace(' ', '-')
+                if (!type_value) type_value = 'market'
+                $('.order-dialog .order-type').val(type_value).trigger('change')
+                const id = data.Order ? data.Order : data.Position
+                const volume = data.VolumeCurrent ? data.VolumeCurrent : data.Volume
+                const openPrice = data.PriceOrder ? data.PriceOrder : data.PriceOpen
+                let input_order = ''
+                let label_order = data.Order ? 'Modify Order' : 'Modify Position'
+                let modify_item = data.Order ? 'order' : 'position'
+                if (data.Order) {
+                    input_order =
+                        `#${id} ${type_value.replace('-', ' ')} ${formatNumber(volume, true)} ${data.Symbol}`
+                } else {
+                    input_order =
+                        `#${id} ${type_value.replace('-', ' ')} ${formatNumber(volume, true)} ${data.Symbol} ${data.PriceOpen}`
+                    $('.order-dialog .form-group.execution-price').attr('x', 1)
+                }
+
+                if (data.TimeExpiration && Number(data.TimeExpiration) > 0) {
+                    const ts = Number(data.TimeExpiration)
+                    const d = new Date(ts * 1000)
+                    const formatted = new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(
+                        0, 16)
+                    $('.order-dialog #expiration').prop('checked', true)
+                    $('.order-dialog input[name="expiration"]').prop('disabled', false)
+                    $('.order-dialog input[name="expiration"]').val(formatted)
+
+                } else {
+                    $('.order-dialog #expiration').prop('checked', false)
+                    $('.order-dialog input[name="expiration"]').prop('disabled', true)
+                }
+
+                if (data.PriceTrigger && Number(data.PriceTrigger) > 0) {
+                    $('.order-dialog .form-group.stop-price').removeAttr('x')
+                    $('.order-dialog input[name="stop_price"]').val(data.PriceTrigger || '0.0')
+                }
+
+                $('.order-dialog .form-buttons.pending').attr('x', 1)
+                $('.order-dialog .form-buttons.market').attr('x', 1)
+                $('.order-dialog .form-buttons.modify').removeAttr('x')
+                $('.order-dialog .form-group.modify-order').removeAttr('x')
+                $('.order-dialog .form-group.order-type').attr('x', 1)
+                $('.order-dialog .form-group.order-volume').attr('x', 1)
+                $('.order-dialog .modify-order .form-input-label').text(label_order)
+                $('.order-dialog input[name="modify_order"]').val(input_order)
+                $('.order-dialog input[name="modify_item"]').val(modify_item)
+                $('.order-dialog input[name="modify_id"]').val(id)
+                $('.order-dialog input[name="volume"]').val(formatNumber(volume, true))
+                $('.order-dialog input[name="execution_price"]').val(openPrice || '0.0')
+                $('.order-dialog input[name="stop_loss"]').val(data.PriceSL || '0.0')
+                $('.order-dialog input[name="take_profit"]').val(data.PriceTP || '0.0')
+                if (Number(data.PriceSL) > 0) {
+                    $('.order-dialog #stop_loss').prop('checked', true)
+                    $('.order-dialog input[name="stop_loss"]').prop('disabled', false)
+                    $('.order-dialog input[name="stop_loss"]').closest('.complex-input').find('.price-plus,.price-minus').toggleClass('hidden', false)
+                } else {
+                    $('.order-dialog #stop_loss').prop('checked', false)
+                    $('.order-dialog input[name="stop_loss"]').prop('disabled', true)
+                    $('.order-dialog input[name="stop_loss"]').closest('.complex-input').find('.price-plus,.price-minus').toggleClass('hidden', true)
+                }
+                if (Number(data.PriceTP) > 0) {
+                    $('.order-dialog #take_profit').prop('checked', true)
+                    $('.order-dialog input[name="take_profit"]').prop('disabled', false)
+                    $('.order-dialog input[name="take_profit"]').closest('.complex-input').find('.price-plus,.price-minus').toggleClass('hidden', false)
+                } else {
+                    $('.order-dialog #take_profit').prop('checked', false)
+                    $('.order-dialog input[name="take_profit"]').prop('disabled', true)
+                    $('.order-dialog input[name="take_profit"]').closest('.complex-input').find('.price-plus,.price-minus').toggleClass('hidden', true)
+                }
+
+            }
+
+            $('.order-dialog .complex-input .price-plus').on('click', (e) => {
+                e.preventDefault()
+                const $root = $(e.currentTarget).closest('.form-group.complex-input')
+                const $input = $root.find('input[name]')
+                const currentValue = parseFloat($input.val()) || 0
+                const increment = 1 / Math.pow(10, priceDigits)
+                const newValue = (currentValue + increment).toFixed(priceDigits)
+                $input.val(newValue)
+                if ($root.is('.stop-loss')) {
+                    emitPrice('SL', newValue)
+                } else if ($root.is('.take-profit')) {
+                    emitPrice('TP', newValue)
+                } else if ($root.is('.stop-price')) {
+                    emitPrice('SP', newValue)
+                } else if ($root.is('.execution-price')) {
+                    emitPrice('OP', newValue)
+                }
+            })
+
+            $('.order-dialog .complex-input .price-minus').on('click', (e) => {
+                e.preventDefault()
+                const $root = $(e.currentTarget).closest('.form-group.complex-input')
+                const $input = $root.find('input[name]')
+                const currentValue = parseFloat($input.val()) || 0
+                const increment = 1 / Math.pow(10, priceDigits)
+                let newValue = (currentValue - increment).toFixed(priceDigits)
+                if (newValue < 0) newValue = 0
+                $input.val(newValue)
+                if ($root.is('.stop-loss')) {
+                    emitPrice('SL', newValue)
+                } else if ($root.is('.take-profit')) {
+                    emitPrice('TP', newValue)
+                } else if ($root.is('.stop-price')) {
+                    emitPrice('SP', newValue)
+                } else if ($root.is('.execution-price')) {
+                    emitPrice('OP', newValue)
+                }
+            })
+
+            unsubscribeViewOP = subscribePrice('OP', price => {
+                $('.order-dialog input[name="execution_price"]').val(price)
+            })
+            unsubscribeViewSP = subscribePrice('SP', price => {
+                $('.order-dialog input[name="stop_price"]').val(price)
+            })
+            unsubscribeViewSL = subscribePrice('SL', price => {
+                $('.order-dialog input[name="stop_loss"]').val(price)
+            })
+            unsubscribeViewTP = subscribePrice('TP', price => {
+                $('.order-dialog input[name="take_profit"]').val(price)
+            })
+
+            $('body').on('beforeinput', '.order-dialog input[name="execution_price"]', function (e) {
+                if (e.originalEvent.inputType !== 'insertText') return
+                if (!/^\d$/.test(e.originalEvent.data)) {
+                    e.preventDefault()
+                }
+            })
+
+            $('.order-dialog input[name="stop_price"], .order-dialog input[name="stop_loss"], .order-dialog input[name="take_profit"], .order-dialog input[name="volume"]').on('beforeinput', function (e) {
+                if (e.originalEvent.inputType !== 'insertText') return
+                if (!/^\d$/.test(e.originalEvent.data)) {
+                    e.preventDefault()
+                }
+            })
+
+            $('.order-dialog input[name="execution_price"]').on('input', function () {
+                const currentValue = $(this).val()
+                emitPrice('OP', currentValue)
+            })
+
+            $('.order-dialog input[name="stop_price"]').on('input', function () {
+                const currentValue = $(this).val()
+                emitPrice('SP', currentValue)
+            })
+
+            $('.order-dialog input[name="stop_loss"]').on('input', function () {
+                const currentValue = $(this).val()
+                emitPrice('SL', currentValue)
+            })
+
+            $('.order-dialog input[name="take_profit"]').on('input', function () {
+                const currentValue = $(this).val()
+                emitPrice('TP', currentValue)
+            })
+
+            $('.order-dialog .complex-input .volume-plus').on('click', (e) => {
+                e.preventDefault()
+                let $ci = $(e.target).closest('.complex-input')
+                let _min = Number($ci.attr('data-min'))
+                let _max = Number($ci.attr('data-max'))
+                let _step = Number($ci.attr('data-step'))
+                let value = Number($ci.find('.input-volume').val())
+                let newValue = value + _step
+                if (newValue > _max) newValue = _max
+                $ci.find('.input-volume').val(newValue.toFixed(volumeDigits))
+                if ($ci.closest('.order-dialog').length > 0) {
+                    emitPrice('VOL', newValue.toFixed(volumeDigits) * 10000)
+                }
+            })
+            $('.order-dialog .complex-input .volume-minus').on('click', (e) => {
+                e.preventDefault()
+                let $ci = $(e.target).closest('.complex-input')
+                let _min = Number($ci.attr('data-min'))
+                let _max = Number($ci.attr('data-max'))
+                let _step = Number($ci.attr('data-step'))
+                let value = Number($ci.find('.input-volume').val())
+                let newValue = value - _step
+                if (newValue < _min) newValue = _min
+                $ci.find('.input-volume').val(newValue.toFixed(volumeDigits))
+                if ($ci.closest('.order-dialog').length > 0) {
+                    emitPrice('VOL', newValue.toFixed(volumeDigits) * 10000)
+                }
+            })
+            $('.order-dialog .complex-input .select-volume').on('change', (e) => {
+                e.preventDefault()
+                let $ci = $(e.target).closest('.complex-input')
+                let _min = Number($ci.attr('data-min'))
+                let _max = Number($ci.attr('data-max'))
+                let _step = Number($ci.attr('data-step'))
+                let value = Number($ci.find('.select-volume').val())
+                let newValue = toLots(value)
+                $ci.find('.input-volume').val(newValue.toFixed(volumeDigits))
+                if ($ci.closest('.order-dialog').length > 0) {
+                    emitPrice('VOL', newValue.toFixed(volumeDigits) * 10000)
+                }
+            })
+            let inputChangeTimeout = null
+            $('.order-dialog .complex-input .input-volume').on('change', (e) => {
+                e.preventDefault()
+                if (inputChangeTimeout) clearTimeout(inputChangeTimeout)
+                inputChangeTimeout = setTimeout(() => {
+                    let $ci = $(e.target).closest('.complex-input')
+                    let _min = Number($ci.attr('data-min'))
+                    let _max = Number($ci.attr('data-max'))
+                    let _step = Number($ci.attr('data-step'))
+                    let value = Number($ci.find('.input-volume').val())
+                    let newValue = value
+                    if (isNaN(value)) value = _min;
+                    newValue = _min
+                    if (value > _max) newValue = _max
+                    if (value < _min) newValue = _min
+                    if (value % _step !== 0) {
+                        newValue = Math.floor(value / _step) * _step
+                    }
+                    if (newValue !== value) {
+                        $ci.find('.input-volume').val(newValue.toFixed(volumeDigits))
+                        if ($ci.closest('.order-dialog').length > 0) {
+                            emitPrice('VOL', newValue.toFixed(volumeDigits) * 10000)
+                        }
+                    } else {
+                    }
+                }, 1500)
+            })
+
+            $('.order-dialog .form-button.pending-place').on('click', (e) => {
+                submitTradeRequest('create')
+            })
+            $('.order-dialog .form-button.modify').on('click', (e) => {
+                submitTradeRequest('modify')
+            })
+            $('.order-dialog .form-button.cancel').on('click', (e) => {
+                // submitTradeRequest('cancel')
+            })
+        }
+
+        function getRowId(section, record) {
+            if (section === 'positions') return `${record.Position}`
+            if (section === 'orders') return `${record.Order}`
+            if (section === 'deals') return `${record.Deal}`
+        }
+
+        function createRow(section, r) {
+            if (section === 'positions') {
+                const buySellClass = r.Action ? (r.Action === '1' ? "sell" : "buy") : ''
+                const profit = parseFloat(r.Profit)
+                const profitClass = profit < 0 ? 'loss' : profit > 0 ? 'income' : 'neutral'
+                const symbol = window.availableSymbols.find(s => s.Symbol === r.Symbol)
+                const contract = parseFloat(symbol.ContractSize)
+                return `
+                    <tr data-id="${getRowId(section, r)}" data-item="position" data-symbol="${r.Symbol}" data-digits="${symbol.Digits}" data-type="${buySellClass}" data-contract="${contract}" data-volume="${r.Volume}" data-open="${r.PriceOpen}">
+                        <td style="font-weight:700;">${r.Symbol}</td>
+                        <td>${r.Position}</td>
+                        <td>${formatDate(r.TimeCreate)}</td>
+                        <td class="${buySellClass}">${formatPositioAction(r.Action)}</td>
+                        <td>${formatNumber(r.Volume, true)}</td>
+                        <td>${formatNumber(r.PriceOpen)}</td>
+                        <td>${formatNumber(r.PriceSL)}</td>
+                        <td>${formatNumber(r.PriceTP)}</td>
+                        <td class="updatable market-price"></td>
+                        <td>${formatNumber(r.Storage)}</td>
+                        <td>${r.Comment}</td>
+                        <td class="updatable pnl"></td>
+                        <td data-type="position">
+                            <span data-id="${r.Position}" class="action-button modify position">MODIFY</span>
+                            <span data-id="${r.Position}" class="action-button close position">CLOSE</span>
+                        </td>
+                    </tr>
+                `
+            } else if (section === 'orders') {
+                const buySellClass = formatOrderType(r.Type).includes("sell") ? "sell" : "buy"
+                const timeExpiration = r.TimeExpiration && Number(r.TimeExpiration) > 0 ? formatDate(r.TimeExpiration) : ''
+                const symbol = window.availableSymbols.find(s => s.Symbol === r.Symbol)
+                return `
+                    <tr data-id="${getRowId(section, r)}" data-item="order" data-symbol="${r.Symbol}" data-digits="${symbol.Digits}" data-type="${buySellClass}">
+                        <td style="font-weight:700;">${r.Symbol}</td>
+                        <td>${r.Order}</td>
+                        <td>${formatDate(r.TimeSetup)}</td>
+                        <td class="${buySellClass}">${formatOrderType(r.Type)}</td>                  
+                        <td>${formatNumber(r.VolumeCurrent, true)}</td>
+                        <td>${formatNumber(r.PriceOrder)}</td>
+                        <td>${formatNumber(r.PriceSL)}</td>
+                        <td>${formatNumber(r.PriceTP)}</td>
+                        <td class="updatable market-price"></td>
+                        <td>${timeExpiration}</td>
+                        <td>${r.Comment}</td>
+                        <td>
+                            <img data-id="${r.Order}" alt="eye-on" class="action-button modify" src="/images/gear.svg">
+                            <img data-id="${r.Order}" alt="close" class="action-button close" src="/images/close-red.svg">
+                        </td>
+                    </tr>
+                `
+            } else if (section === 'deals') {
+                const buySellClass = r.Action ? (r.Action === '1' ? "sell" : "buy") : ''
+                const profit = parseFloat(r.Profit)
+                const profitClass = profit < 0 ? 'loss' : profit > 0 ? 'income' : 'neutral'
+                return `
+                    <tr data-id="${getRowId(section, r)}">
+                        <td>${r.Deal}</td>
+                        <td>${r.Order != '0' ? r.Order : ''}</td>
+                        <td style="font-weight:700;">${r.Symbol}</td>
+                        <td>${formatDate(r.Time)}</td>
+                        <td class="${buySellClass}">${formatDealAction(r.Action)}</td>          
+                        <td>${formatNumber(r.Volume, true)}</td>
+                        <td>${formatNumber(r.PriceSL)}</td>
+                        <td>${formatNumber(r.PriceTP)}</td>
+                        <td>${formatNumber(r.Price)}</td>
+                        <td>${formatNumber(r.Commission)}</td>
+                        <td class="${profitClass}">${formatNumber(r.Profit)}</td>
+                        <td>${r.Comment}</td>
+                    </tr>
+                `
+            }
+            return ""
+        }
+
+        let unsubscribeTradeSectionView = () => {}
+        const subscribeTradeSection = (section) => {
+            if (tradeSectionInterval) clearInterval(tradeSectionInterval)
+            let delay = 6000
+            // if (section === 'trade') delay = 1000
+            // if (section === 'deals') delay = 9000
+
+            if (section === 'trade') {
+                renderOrderDialog()
+            } else {
+                tradeSectionInterval = setInterval(async () => {
+                    if (window.connectionLost) return
+                    if (window.tradingAccountData) {
+                        await requestUpdate(section)
+                    }
+                }, delay)
+                renderTableWithHeader(section)
+                if (section === 'orders' || section === 'positions') {
+                    unsubscribeTradeSectionView = subscribePrice('WL', (data) => refreshTradeSectionView(section, data))
+                }
+            }
+            removeRecFromChart()
+            requestUpdate(section)
+        }
+        const unsubscribeTradeSection = () => {
+            if (tradeSectionInterval) clearInterval(tradeSectionInterval)
+            $(".tab-content").html('')
+            unsubscribeTradeSectionView()
+        }
+        const requestUpdate = async (section) => {
+            if (section === 'trade') {
+                updateTradeSection(section, {
+                    bid: window.currentPriceBid,
+                    ask: window.currentPriceAsk,
+                })
+            } else {
+                let loginSid = $('select.trading-account').val()
+                const body = {
+                    section: section,
+                    loginSid: loginSid,
+                    session: window.session
+                }
+                if (section === 'watchlist') return // body.watchlist = window.favourites
+                let d = await internalRequest('/tvtrader/section', body)
+                if (d?.success) {
+                    // if (section === 'watchlist') {
+                    //     emitPrice('WL', d.success)
+                    // } else {
+                        updateTradeSection(section, d.success)
+                    // }
+                }
+            }
+        }
+
+        const refreshTradeSectionView = (section, data) => {
+            let $rows = $('.trade-bar.expanded .trade-body tr')
+            if ($rows.length) {
+                for (let i = 0; i < $rows.length; i++) {
+                    let $row = $($rows[i])
+                    let $upd = $row.find('td.updatable.market-price')
+                    if ($upd.length) {
+                        let symbol = $row.attr('data-symbol')
+                        let digits = $row.attr('data-digits')
+                        let type = $row.attr('data-type')
+                        let d = data[symbol]
+                        /*
+                            d = [
+                                0: 1760525400	datetime in seconds
+                                1: 112520.26	open
+                                2: 112571.94	high
+                                3: 112454.22	low
+                                4: 112493		close
+                                5: 1232			volume
+                                6: 112520.99	ask
+                                7: 112493		bid
+                                8: 279.9		spread
+                                9: 2			digits
+                                10: "-0.44"		daily change in %
+                            ]
+                        */
+                        if (d) {
+                            let price = (type === 'buy') ? d[6] : d[7]
+                            $upd.text(formatPrice(price, Number(digits)))
+                        }
+                    }
+                    let $pnl = $row.find('td.updatable.pnl')
+                    if ($pnl.length) {
+                        let symbol = $row.attr('data-symbol')
+                        let digits = $row.attr('data-digits')
+                        let contract = $row.attr('data-contract')
+                        let volume = $row.attr('data-volume')
+                        let type = $row.attr('data-type')
+                        let open = $row.attr('data-open')
+                        let d = data[symbol]
+                        if (d) {
+                            let pnl = 0
+                            const v = Number(volume) / 10000
+                            if (type === 'buy') {
+                                pnl = (d[7] - Number(open)) * v * Number(contract)
+                            } else if (type === 'sell') {
+                                pnl = (Number(open) - d[6]) * v * Number(contract)
+                            }
+                            const pnlClass = pnl < 0 ? 'loss' : pnl > 0 ? 'income' : 'neutral'
+                            // $pnl.toggleClass('loss', false)
+                            // $pnl.toggleClass('income', false)
+                            // $pnl.toggleClass('neutral', false)
+                            // $pnl.toggleClass(pnlClass, true)
+                            // $pnl.text(formatPrice(pnl, 2))
+                            $pnl.html(`<span class="${pnlClass}">${formatPrice(pnl, 2)}</span>`)
+                        }
+                    }
+                }
+            }
+        }
+
+        let unsubscribeTradeModifyView = () => {}
+        const updateTradeSection = (section, data) => {
+            // console.log(`Update Section "${section}"`, data)
+            window.currentTradeSection = section
+            window.currentTradeData = data
+            // if (section === 'trade' && !data?.forEach && !window.currentRecord?.ApiData) {
+            //     $('span.bid-price').text(data.bid)
+            //     $('span.ask-price').text(data.ask)
+            //     if (window.orderLinePrice && $('input[name="order-type"]').attr('data-value') === 'buy') {
+            //         window.orderLinePrice.setPrice(data.ask)
+            //         window.orderLinePrice.setText(`MARKET BUY at ${data.ask}`)
+            //         emitPrice('OP', data.ask)
+            //     } else if (window.orderLinePrice && $('input[name="order-type"]').attr('data-value') === 'sell') {
+            //         window.orderLinePrice.setPrice(data.bid)
+            //         window.orderLinePrice.setText(`MARKET SELL at ${data.bid}`)
+            //         emitPrice('OP', data.bid)
+            //     } else if (window.orderLinePrice) {
+            //         // emitPrice('OP', window.orderLinePrice.getPrice())
+            //         window.orderLinePrice._onMovingCallback()
+            //     }
+            // }
+            const $tbody = $(".trade-body")
+            const seenKeys = new Set()
+            let sortedData = []
+            if (Array.isArray(data)) {
+                sortedData = (data || []).sort((a, b) => {
+                    const aTs = a.TimeSetup || a.TimeCreate || a.Time
+                    const bTs = b.TimeSetup || b.TimeCreate || b.Time
+                    return bTs - aTs
+                })
+            }
+         
+            if (sortedData?.forEach) {
+                sortedData.forEach(record => {
+                    const key = getRowId(section, record)
+                    seenKeys.add(key)
+                    const $existingRow = $tbody.find(`[data-id="${key}"]`)
+                    if ($existingRow.length) {
+                        const $newRow = $(createRow(section, record))                   
+                        $existingRow.children("td").each(function (i) {
+                            const $newCell = $newRow.children("td").eq(i)
+                            const newHtml  = $newCell.html()
+                            const newClass = $newCell.attr("class") || ""
+                            if (($(this).html() !== newHtml) && !$(this).is('.updatable')) {
+                                if ((i === 6 || i === 7) && (section === 'positions' ||
+                                        section === 'orders')) {
+                                    const oldValue = parseFloat($(this).text()) || 0
+                                    const newValue = parseFloat(newHtml) || 0
+                                    if (newValue !== oldValue && window.orderLinePrice.id ==
+                                        key) {
+                                        removeRecFromChart(key)
+                                        setTimeout(() => {
+                                            drawRecOnChart(record)
+                                        }, 100)
+                                    }
+                                }
+                                $(this).html(newHtml)
+                            }
+
+                            if ($(this).attr("class") !== newClass) {
+                                $(this).attr("class", newClass)
+                            }
+                        })
+                    } else {
+                        $tbody.append(createRow(section, record))
+                  
+                    }
+                })
+            }
+
+            $tbody.find("tr").each(function () {
+                const rowId = $(this).attr("data-id")
+                if (!seenKeys.has(rowId)) {
+                    $(this).remove()
+                    removeRecFromChart(rowId)
+                }
+            })
+
+            unsubscribeTradeModifyView()
+            if (section === 'trade' && Array.isArray(data)) {
+                unsubscribeTradeModifyView = subscribePrice('WL', (data) => {
+
+                })
+            }
+        }
+        $trade.on('click', () => {
+            $tradeBar.toggleClass('collapsed', false)
+            $tradeBar.toggleClass('expanded', true)
+            $buttons.toggleClass('secondary', true)
+            $buttons.toggleClass('primary', false)
+            $trade.toggleClass('secondary', false)
+            $trade.toggleClass('primary', true)
+            $main.toggleClass('trade-bar-content', true)
+            subscribeTradeSection('trade')
+        })
+        $orders.on('click', () => {
+            $tradeBar.toggleClass('collapsed', false)
+            $tradeBar.toggleClass('expanded', true)
+            $buttons.toggleClass('secondary', true)
+            $buttons.toggleClass('primary', false)
+            $orders.toggleClass('secondary', false)
+            $orders.toggleClass('primary', true)
+            $main.toggleClass('trade-bar-content', true)
+            subscribeTradeSection('orders')
+        })
+        $positions.on('click', () => {
+            $tradeBar.toggleClass('collapsed', false)
+            $tradeBar.toggleClass('expanded', true)
+            $buttons.toggleClass('secondary', true)
+            $buttons.toggleClass('primary', false)
+            $positions.toggleClass('secondary', false)
+            $positions.toggleClass('primary', true)
+            $main.toggleClass('trade-bar-content', true)
+            subscribeTradeSection('positions')
+        })
+        $deals.on('click', () => {
+            $tradeBar.toggleClass('collapsed', false)
+            $tradeBar.toggleClass('expanded', true)
+            $buttons.toggleClass('secondary', true)
+            $buttons.toggleClass('primary', false)
+            $deals.toggleClass('secondary', false)
+            $deals.toggleClass('primary', true)
+            $main.toggleClass('trade-bar-content', true)
+            subscribeTradeSection('deals')
+        })
+        $hide.on('click', () => {
+            $tradeBar.toggleClass('collapsed', true)
+            $tradeBar.toggleClass('expanded', false)
+            $buttons.toggleClass('secondary', true)
+            $buttons.toggleClass('primary', false)
+            $trade.toggleClass('secondary', false)
+            $trade.toggleClass('primary', true)
+            $main.toggleClass('trade-bar-content', false)
+            unsubscribeTradeSection()
+            removeRecFromChart()
+        })
+
+        $('body').on('click', '.action-button.close', async function (e) {
+            let $btn = $(e.currentTarget)
+            let id = $btn.attr('data-id')
+            //   if (id) removeRecFromChart(id)
+            if ($btn.is('.position')) {
+                submitTradeRequest('close', id)
+            } else {
+                submitTradeRequest('cancel', id)
+            }
+        })
+
+        $('body').on('click', '.action-button.modify', async function (e) {
+            let $btn = $(e.currentTarget)
+            let id = $btn.attr('data-id')
+            let rec = null
+            switch (currentTradeSection) {
+                case 'orders':
+                    rec = currentTradeData.find(d => d.Order === id)
+                    break
+                case 'positions':
+                    rec = currentTradeData.find(d => d.Position === id)
+                    break
+            }
+
+            if (rec) {
+                //console.log(currentTradeSection, id, rec)
+                await setChartSymbol(rec.Symbol)
+                setTimeout(() => {
+                    drawRecOnChart(rec)
+                }, 100)
+                $trade.trigger('click')
+                renderOrderDialog(rec)
+                removeRecFromChart()
+            } else {
+                console.error('not found', currentTradeSection, id)
+            }
+        })
+
+        const setChartSymbol = async (symbol) => {
+            return new Promise((resolve) => {
+                const chart = window.tvWidget.activeChart()
+                const prevSymbol = chart.symbol()
+                if (symbol !== prevSymbol) {
+                    chart.onDataLoaded().subscribe(null, () => {
+                        setTimeout(() => {
+                            resolve()
+                        }, 500)
+                    })
+                    chart.setSymbol(symbol)
+                    let sym = availableSymbols.find(s => s.Symbol === symbol)
+                    window.currentSymbol = sym
+                } else {
+                    resolve()
+                }
+            })
+        }
+
+        const removeRecFromChart = (id = null) => {
+            if (!id || (window.orderLinePrice?.id == id || window.orderLinePriceSL?.id == id || window.orderLinePriceSP?.id == id || window
+                    .orderLinePriceTP?.id == id)) {
+                if (window.orderLinePrice) {
+                    window.orderLinePrice.remove()
+                    window.orderLinePrice = null
+                }
+                if (window.orderLinePriceSL) {
+                    window.orderLinePriceSL.remove()
+                    window.orderLinePriceSL = null
+                }
+                if (window.orderLinePriceSP) {
+                    window.orderLinePriceSP.remove()
+                    window.orderLinePriceSP = null
+                }
+                if (window.orderLinePriceTP) {
+                    window.orderLinePriceTP.remove()
+                    window.orderLinePriceTP = null
+                }
+                window.tvWidget.activeChart().getPanes()[0].getMainSourcePriceScale().setAutoScale(true)
+            }
+        }
+
+        const setPriceRange = async (data) => {
+            const chart = window.tvWidget.activeChart()
+            const openPrice = Number(data.PriceOrder ? data.PriceOrder : data.PriceOpen)
+            let priceTP = Number(data.PriceTP > 0) ? data.PriceTP : openPrice
+            let priceSL = Number(data.PriceSL > 0) ? data.PriceSL : openPrice
+            const priceScale = chart.getPanes()[0].getRightPriceScales()[0]
+            let visibleRange = priceScale.getVisiblePriceRange()
+            let from = Math.min(visibleRange.from, openPrice, priceSL, priceTP)
+            let to = Math.max(visibleRange.to, openPrice, priceSL, priceTP)
+
+            if (visibleRange.from !== from || visibleRange.to !== to) {
+                let multiplier = 10 ** Number(data.Digits)
+                let shift = ~~((to * multiplier - from * multiplier) * 5 / 100)
+                if (visibleRange.from !== from) {
+                    from = ((from * multiplier) - shift) / multiplier
+                }
+                if (visibleRange.to !== to) {
+                    to = ((to * multiplier) + shift) / multiplier
+                }
+                priceScale.setVisiblePriceRange({
+                    from: from,
+                    to: to
+                })
+            }
+        }
+
+        function setLineTheme(line, color) {
+            line.setLineColor(color)
+            if (tvWidget.getTheme() === 'light') {
+                line.setBodyBackgroundColor('#ffffff')
+            } else {
+                line.setBodyBackgroundColor('#161a25')
+            }
+            line.setBodyTextColor(color)
+            line.setBodyBorderColor(color)
+            line.setQuantityBackgroundColor(color)
+            line.setQuantityTextColor('#ffffff')
+            line.setQuantityBorderColor(color)
+            line.setCancelButtonIconColor(color)
+            line.setCancelButtonBorderColor(color)
+            if (tvWidget.getTheme() === 'light') {
+                line.setCancelButtonBackgroundColor('#ffffff')
+            } else {
+                line.setCancelButtonBackgroundColor('#161a25')
+            }
+
+            let lines = [
+                window.orderLinePrice,
+                window.orderLinePriceSP,
+                window.orderLinePriceSL,
+                window.orderLinePriceTP,
+            ].filter(line => !!line)
+            let invalid = lines.find(line => line.getLineColor() === '#ff0000')
+            $('.form-button.cta').toggleClass("invalid", !!invalid)
+        }
+
+        function chooseColor(isValidCondition = true, lineType = 1) {
+            /*
+                lineType:
+                1 - OP main order line
+                2 - SP stop price line
+                3 - TP take profit line
+                4 - SL stop loss line
+            */
+            let color
+            switch(lineType) {
+                case 1: color = '#4094e8'; break
+                case 2: color = '#e054f8'; break
+                case 3: color = '#50b550'; break
+                case 4: color = '#eb785f'; break
+                default: color = '#4094e8'; break
+            }
+            return isValidCondition ? color : '#b0b0b0'
+        }
+
+        let unsubscribeOP = () => {}
+        let unsubscribeSL = () => {}
+        let unsubscribeTP = () => {}
+        let unsubscribeVOL = () => {}
+        let unsubscribeSP = () => {}
+
+        const drawRecOnChart = async (data = null) => {
+            window.currentRecord = data
+            let openPrice = data.PriceOrder ? data.PriceOrder : data.PriceOpen
+            const volume = data.VolumeCurrent ? data.VolumeCurrent : data.Volume
+            const chart = window.tvWidget.activeChart()
+            unsubscribeOP()
+            unsubscribeSL()
+            unsubscribeTP()
+            unsubscribeVOL()
+            unsubscribeSP()
+
+            unsubscribeOP = subscribePrice('OP', (price, id) => {
+                let priceAction
+                if (data.Type) {
+                    priceAction = formatOrderType(data.Type).includes("sell") ? "1" : "0"
+                } else {
+                    priceAction = data.Action
+                }
+                let label = formatOrderType(data.Type || data.Action)
+                let v = $('input[name="volume"]').val()
+                if (!window.orderLinePrice) {
+                    window.orderLinePrice = chart.createOrderLine()
+                    if (id) window.orderLinePrice.id = id
+                    setLineTheme(window.orderLinePrice, chooseColor(true, 1))
+                    if (data.Type !== '0' && data.Type !== '1' && !data.Position) {
+                        window.orderLinePrice.onMove(function () {})
+                        window.orderLinePrice.onMoving(function () {
+                            let currentPrice = this.getPrice()
+                            let marketPrice = window.currentPriceAsk
+                            let pa = '0'
+                            if (['2','5','7'].includes(data.Type)) {
+                                marketPrice = window.currentPriceBid
+                                pa = '1'
+                            }
+                            let currentDiff = calculatePoints(marketPrice, currentPrice, data.Digits, pa)
+                            if (currentDiff > 0) {
+                                setLineTheme(window.orderLinePrice, chooseColor(true, 1))
+                            } else {
+                                setLineTheme(window.orderLinePrice, chooseColor(false, 1))
+                            }
+
+                            if (window.orderLinePriceSP) {
+                                let diffSP = calculatePoints(window.orderLinePriceSP.getPrice(), currentPrice, data.Digits, pa)
+                                if (priceAction == '0') {
+                                    if (diffSP > 0 && Number(currentPrice) > Number(window.orderLinePriceSP.getPrice())) {
+                                        setLineTheme(window.orderLinePriceSP, chooseColor(true, 2))
+                                    } else {
+                                        setLineTheme(window.orderLinePriceSP, chooseColor(false, 2))
+                                    }
+                                } else {
+                                    if (diffSP > 0 && Number(currentPrice) < Number(window.orderLinePriceSP.getPrice())) {
+                                        setLineTheme(window.orderLinePriceSP, chooseColor(true, 2))
+                                    } else {
+                                        setLineTheme(window.orderLinePriceSP, chooseColor(false, 2))
+                                    }
+                                }
+                            }
+
+                            if (priceAction == '0') {
+                                if (window.orderLinePriceTP) setLineTheme(window.orderLinePriceTP, chooseColor(Number(currentPrice) < Number(window.orderLinePriceTP.getPrice()), 3))
+                                if (window.orderLinePriceSL) setLineTheme(window.orderLinePriceSL, chooseColor(Number(currentPrice) > Number(window.orderLinePriceSL.getPrice()), 4))
+                            } else {
+                                if (window.orderLinePriceTP) setLineTheme(window.orderLinePriceTP, chooseColor(Number(currentPrice) > Number(window.orderLinePriceTP.getPrice()), 3))
+                                if (window.orderLinePriceSL) setLineTheme(window.orderLinePriceSL, chooseColor(Number(currentPrice) < Number(window.orderLinePriceSL.getPrice()), 4))
+                            }
+
+                            emitPrice('OP', currentPrice)
+                        })
+                    }
+                }
+                window.orderLinePrice
+                    .setPrice(price)
+                    .setText(`${label.toUpperCase()} at ${Number(price).toFixed(data.Digits)}`)
+                    .setQuantity(formatNumber(Number(v) * 10000, true))
+
+                let currentPriceTP = window.orderLinePriceTP?.getPrice() ? window.orderLinePriceTP.getPrice() : data.PriceTP
+                let diffPriceInitTP = calculatePoints(price, currentPriceTP, data.Digits,
+                    priceAction)
+                if (window.orderLinePriceTP) window.orderLinePriceTP.setText(
+                    `TP at ${Number(currentPriceTP).toFixed(data.Digits)} diff ${diffPriceInitTP} points`)
+
+                let currentPriceSL = window.orderLinePriceSL?.getPrice() ? window.orderLinePriceSL.getPrice() : data.PriceSL
+                let diffPriceInitSL = calculatePoints(price, currentPriceSL, data.Digits,
+                    priceAction)
+                if (window.orderLinePriceSL) window.orderLinePriceSL.setText(`SL at ${Number(currentPriceSL).toFixed(data.Digits)} diff ${diffPriceInitSL} points`)
+            })
+
+            unsubscribeSP = subscribePrice('SP', (price, id) => {
+                if (!window.orderLinePriceSP) {
+                    window.orderLinePriceSP = chart.createOrderLine()
+                    if (id) window.orderLinePriceSP.id = id
+                    window.orderLinePriceSP
+                        .onMove(function () {})
+                        .onMoving(function () {
+                            emitPrice('SP', this.getPrice())
+                        })
+                }
+                setLineTheme(window.orderLinePriceSP, chooseColor(true, 2))
+
+                window.orderLinePriceSP.setPrice(price)
+                window.orderLinePriceSP.setText(`STOP LIMIT PRICE at ${Number(price).toFixed(data.Digits)}`)
+                let v = window.orderLinePrice.getQuantity()
+                window.orderLinePriceSP.setQuantity(v)
+
+                let priceAction, openPriceSP
+                if (data.Type) {
+                    priceAction = formatOrderType(data.Type).includes("sell") ? "1" : "0"
+                } else {
+                    priceAction = data.Action
+                }
+                openPriceSP = window.orderLinePrice?.getPrice() ? Number(window.orderLinePrice.getPrice()) : data.PriceTrigger
+                let openPriceSL = window.orderLinePriceSL?.getPrice() ? Number(window.orderLinePriceSL.getPrice()) : '0.00'
+                const diffPrice = calculatePoints(openPriceSP, price, data.Digits, priceAction)
+                if ( priceAction == 0) {
+                    if (diffPrice < 0 && Number(price) > Number(openPriceSL)) {
+                        setLineTheme(window.orderLinePriceSP, chooseColor(true, 2))
+                    } else {
+                        setLineTheme(window.orderLinePriceSP, chooseColor(false, 2))
+                    }
+                } else {
+                    if (diffPrice < 0 && (Number(price) < Number(openPriceSL) || Number(openPriceSL) == 0)) {
+                        setLineTheme(window.orderLinePriceSP, chooseColor(true, 2))
+                    } else {
+                        setLineTheme(window.orderLinePriceSP, chooseColor(false, 2))
+                    }
+                }
+            })
+
+            unsubscribeSL = subscribePrice('SL', (price, id) => {
+                if (!window.orderLinePriceSL) {
+                    window.orderLinePriceSL = chart.createOrderLine()
+                    if (id) window.orderLinePriceSL.id = id
+                    window.orderLinePriceSL
+                        .onMove(function () {})
+                        .onMoving(function () {    
+                            let currentPrice = this.getPrice()
+                            emitPrice('SL', currentPrice)
+                        })
+                        .onCancel(function () {
+                            window.orderLinePriceSL.remove()
+                            window.orderLinePriceSL = null
+                            $('#stop_loss').prop('checked', false)
+                            $('input[name="stop_loss"]').val('0.0')
+                            $('input[name="stop_loss"]').prop('disabled', true)
+                            $('input[name="stop_loss"]').closest('.complex-input').find('.price-plus,.price-minus').toggleClass('hidden', true)
+                        })
+                }
+                setLineTheme(window.orderLinePriceSL, chooseColor(true, 4))
+
+                let priceAction, openPriceSL
+                if (data.Type) {
+                    priceAction = formatOrderType(data.Type).includes("sell") ? "1" : "0"
+                } else {
+                    priceAction = data.Action
+                }
+                if (window.orderLinePriceSP) {
+                    openPriceSL = window.orderLinePriceSP.getPrice() 
+                } else {
+                    openPriceSL = window.orderLinePrice?.getPrice() ? Number(window.orderLinePrice.getPrice()) : openPrice   
+                }
+                const diffPrice = calculatePoints(openPriceSL, price, data.Digits, priceAction)
+                if (diffPrice < 0) {
+                    setLineTheme(window.orderLinePriceSL, chooseColor(true, 4))
+                } else {
+                    setLineTheme(window.orderLinePriceSL, chooseColor(false, 4))
+                }
+
+                window.orderLinePriceSL.setPrice(price)
+                window.orderLinePriceSL.setText(`SL at ${Number(price).toFixed(data.Digits)} diff ${diffPrice} points`)
+                let v = window.orderLinePrice.getQuantity()
+                window.orderLinePriceSL.setQuantity(v)
+            })
+
+            unsubscribeTP = subscribePrice('TP', (price, id) => {
+                if (!window.orderLinePriceTP) {
+                    window.orderLinePriceTP = chart.createOrderLine()
+                    if (id) window.orderLinePriceTP.id = id
+                    window.orderLinePriceTP
+                        .onMove(function () {})
+                        .onMoving(function () {
+                            emitPrice('TP', this.getPrice())
+                        })
+                        .onCancel(function () {
+                            window.orderLinePriceTP.remove()
+                            window.orderLinePriceTP = null
+                            $('#take_profit').prop('checked', false)
+                            $('input[name="take_profit"]').val('0.0')
+                            $('input[name="take_profit"]').prop('disabled', true)
+                            $('input[name="take_profit"]').closest('.complex-input').find('.price-plus,.price-minus').toggleClass('hidden', true)
+                        })
+                }
+                setLineTheme(window.orderLinePriceTP, chooseColor(true, 3))
+
+                let priceAction, openPriceTP
+                if (data.Type) {
+                    priceAction = formatOrderType(data.Type).includes("sell") ? "1" : "0"
+                } else {
+                    priceAction = data.Action
+                }
+                if (window.orderLinePriceSP) {
+                    openPriceTP = window.orderLinePriceSP?.getPrice() ? Number(window.orderLinePriceSP.getPrice()) : data.PriceTrigger
+                } else {
+                    openPriceTP = window.orderLinePrice?.getPrice() ? Number(window.orderLinePrice.getPrice()) : openPrice
+                }
+                const diffPrice = calculatePoints(openPriceTP, price, data.Digits, priceAction)
+                if (diffPrice > 0) {
+                    setLineTheme(window.orderLinePriceTP, chooseColor(true, 3))
+                } else {
+                    setLineTheme(window.orderLinePriceTP, chooseColor(false, 3))
+                }
+
+                window.orderLinePriceTP.setPrice(price)
+                window.orderLinePriceTP.setText(`TP at ${Number(price).toFixed(data.Digits)} diff ${diffPrice} points`)
+                let v = window.orderLinePrice.getQuantity()
+                window.orderLinePriceTP.setQuantity(v)
+            })
+
+            unsubscribeVOL = subscribePrice('VOL', volume => {
+                if (window.orderLinePrice) {
+                    window.orderLinePrice.setQuantity(formatNumber(volume, true))
+                }
+                if (window.orderLinePriceSP) {
+                    window.orderLinePriceSP.setQuantity(formatNumber(volume, true))
+                }
+                if (window.orderLinePriceSL) {
+                    window.orderLinePriceSL.setQuantity(formatNumber(volume, true))
+                }
+                if (window.orderLinePriceTP) {
+                    window.orderLinePriceTP.setQuantity(formatNumber(volume, true))
+                }
+            })
+            
+            // ---- Draw MAIN Line ----
+            if (data.Order) {
+                emitPrice('OP', openPrice, data.Order)
+            } else if (data.Position) {
+                emitPrice('OP', openPrice, data.Position)
+            } else {
+                emitPrice('OP', data.PriceOrder) // create new order
+            }
+                        
+            // ---- Draw SP Line ----
+            if (data.PriceTrigger > 0) {
+                emitPrice('SP', data.PriceTrigger, data.Position ? data.Position : data.Order)
+            }
+
+            // ---- Draw SL Line ----
+            if (data.PriceSL > 0) {
+                emitPrice('SL', data.PriceSL, data.Position ? data.Position : data.Order)
+            }
+
+            // ---- Draw TP Line ----
+            if (data.PriceTP > 0) {
+                emitPrice('TP', data.PriceTP, data.Position ? data.Position : data.Order)
+            }
+
+            await setPriceRange(data)
+        }
+
+        function calculatePoints(initialPrice, movedPrice, digits, action) {
+            let multiplier = 10 ** Number(digits)
+            if (action == '0') {
+                return Math.round((Number(movedPrice) - Number(initialPrice)) * multiplier)
+            } else {
+                return Math.round((Number(initialPrice) - Number(movedPrice)) * multiplier)
+            }
+        }
+
+        function generatePoints(initialPrice, digits, reason) {
+            const price = Number(initialPrice)
+            const d = Number(digits)
+            if (Number.isNaN(price) || Number.isNaN(d)) {
+                return
+            }
+            const multiplier = 10 ** d
+            const chart = window.tvWidget.activeChart()
+            const priceScale = chart.getPanes()[0].getRightPriceScales()[0]
+            let visibleRange = priceScale.getVisiblePriceRange()
+            let from = visibleRange.from * multiplier
+            let to = visibleRange.to * multiplier
+            let diff = ~~((to - from) * 10 / 100)
+
+            const increment = diff / multiplier
+            if (reason === 'TP') {
+                return (price + increment).toFixed(d)
+            } else {
+                return (price - increment).toFixed(d)
+            }
+        }
+
+        $('body').on('change', '._select_x.order-type', async function (e) {
+            e.preventDefault()
+            const val = $(this).val()
+            const $opt = $(this).find(`option[value="${val}"]`)
+            const label = $opt.attr('data-label')
+            const $input = $(this).closest('.form-select').find('input')
+            $input.attr('data-value', val)
+            $input.val(`${label}`)
+            removeRecFromChart()
+            let min = toLots(window.currentSymbol.VolumeMin)
+            $('input[name="execution_price"]').val('0.0')
+            $('input[name="stop_price"]').val('0.0')
+            $('#stop_loss').prop('checked', false)
+            $('input[name="stop_loss"]').attr('disabled', 1)
+            $('input[name="stop_loss"]').val('0.0')
+            $('input[name="stop_loss"]').closest('.complex-input').find('.price-plus,.price-minus').toggleClass('hidden', true)
+
+            $('#take_profit').prop('checked', false)
+            $('input[name="take_profit"]').attr('disabled', 1)
+            $('input[name="take_profit"]').val('0.0')
+            $('input[name="take_profit"]').closest('.complex-input').find('.price-plus,.price-minus').toggleClass('hidden', true)
+
+            $('input[name="volume"]').val(min)
+            let execution_price = ''
+            let stop_price = ''
+            let current_price = Number(window.currentPrice)
+            let digits = window.currentSymbol.Digits
+            let type = formatOrderTypeBySelection(val)
+            //console.log('Type changed', type, 'Val', val)
+            if (val === 'buy' || val === 'sell') {
+                $('.form-buttons.pending').removeAttr('x')
+                // $('.form-buttons.pending').attr('x', 1)
+                // $('.form-buttons.market').removeAttr('x')
+                // $('.form-buttons.market').attr('x', 1)
+                $('.form-group.expiration').attr('x', 1)
+                $('.form-group.execution-price').attr('x', 1)
+                $('.form-group.stop-price').attr('x', 1)
+                $('.form-group.stop-loss').removeAttr('x')
+                $('.form-group.take-profit').removeAttr('x')
+                if (val === 'buy') {
+                    $('.form-buttons .pending-place').toggleClass('pending-buy', true)
+                    $('.form-buttons .pending-place').toggleClass('pending-sell', false)
+                } else {
+                    $('.form-buttons .pending-place').toggleClass('pending-buy', false)
+                    $('.form-buttons .pending-place').toggleClass('pending-sell', true)
+                }
+                execution_price = current_price
+            } else {
+                $('.form-group.stop-loss').removeAttr('x')
+                $('.form-group.take-profit').removeAttr('x')
+                $('.form-buttons.pending').removeAttr('x')
+                $('.form-buttons.market').attr('x', 1)
+                $('.form-group.expiration').removeAttr('x')
+                $('.form-group.execution-price').removeAttr('x')
+                if (val && val.includes('buy')) {
+                    $('.form-buttons .pending-place').toggleClass('pending-buy', true)
+                    $('.form-buttons .pending-place').toggleClass('pending-sell', false)
+                } else {
+                    $('.form-buttons .pending-place').toggleClass('pending-buy', false)
+                    $('.form-buttons .pending-place').toggleClass('pending-sell', true)
+                }
+
+                if (['2','5','7'].includes(type)) {
+                    current_price = window.currentPriceBid
+                } else {
+                    current_price = window.currentPriceAsk
+                }
+
+                execution_price = generatePoints(current_price, digits, ['2','5','7'].includes(type) ? 'SL' : 'TP')
+                $('input[name="execution_price"]').val(execution_price)
+                if (val == 'buy-stop-limit' || val == 'sell-stop-limit') {
+                    $('.form-group.stop-price').removeAttr('x') 
+                    stop_price = generatePoints(execution_price, digits, ['2','5','7'].includes(type) ? 'TP' : 'SL')
+                    $('input[name="stop_price"]').val(stop_price)
+                } else {
+                    // $('.form-group.expiration').removeAttr('x')
+                    $('input[name="stop_price"]').val('0.0')
+                    $('.form-group.stop-price').attr('x', 1)
+                }
+            }
+
+            const volume = $('input[name="volume"]').val() * 10000
+
+            let data = {
+                PriceOrder: execution_price,
+                PriceTrigger: stop_price,
+                Volume: volume,
+                Digits: digits,
+                Type: type
+            }
+            drawRecOnChart(data)
+            emitPrice('OP', execution_price)
+        })
+
+        $('body').on('change', 'input#stop_loss', async function (e) {
+            let slPrice = 0
+            let tpPrice = 0
+            window.tvWidget.activeChart().getPanes()[0].getMainSourcePriceScale().setAutoScale(true)
+            setTimeout(() => {
+                if (this.checked) {
+                    $('input[name="stop_loss"]').removeAttr('disabled')
+                    $('input[name="stop_loss"]').closest('.complex-input').find('.price-plus,.price-minus').toggleClass('hidden', false)
+                    let action
+                    const execution_price = $('input[name="execution_price"]').val()
+                    const stop_price = $('input[name="stop_price"]').val()
+                    const price = Number(stop_price) > 0 ? stop_price : execution_price
+                    let digits = window.currentSymbol.Digits
+                    let val = $('select._select_x.order-type').val()
+                    if (!val) val = $('input[name="modify_order"]').val()
+                    if (val.includes('buy')) {
+                        action = 'SL'
+                    } else {
+                        action = 'TP'
+                    }
+                 
+                    slPrice = generatePoints(price, digits, action)
+                    $('input[name="stop_loss"]').val(slPrice)
+                    emitPrice('SL', slPrice)
+                } else {
+                    window.orderLinePriceSL.remove()
+                    window.orderLinePriceSL = null
+                    $('#stop_loss').prop('checked', false)
+                    $('input[name="stop_loss"]').val('0.0')
+                    $('input[name="stop_loss"]').attr('disabled', 1)
+                    $('input[name="stop_loss"]').closest('.complex-input').find('.price-plus,.price-minus').toggleClass('hidden', true)
+                }
+                setTimeout(() => {
+                    if (window.orderLinePriceTP) slPrice = window.orderLinePriceTP.getPrice()
+                    setPriceRange({...window.currentRecord, PriceSL: slPrice, PriceTP: tpPrice})
+                }, 100)
+            }, 100)
+        })
+
+        $('body').on('change', 'input#take_profit', async function (e) {
+            let tpPrice = 0
+            let slPrice = 0
+            window.tvWidget.activeChart().getPanes()[0].getMainSourcePriceScale().setAutoScale(true)
+            setTimeout(() => {
+                if (this.checked) {
+                    $('input[name="take_profit"]').removeAttr('disabled')
+                    $('input[name="take_profit"]').closest('.complex-input').find('.price-plus,.price-minus').toggleClass('hidden', false)
+                    let action
+                    const execution_price = $('input[name="execution_price"]').val()
+                    let digits = window.currentSymbol.Digits
+                    let val = $('select._select_x.order-type').val()
+                    if (!val) val = $('input[name="modify_order"]').val()
+                    if (val.includes('buy')) {
+                        action = 'TP'
+                    } else {
+                        action = 'SL'
+                    }
+                    tpPrice = generatePoints(execution_price, digits, action)
+                    $('input[name="take_profit"]').val(tpPrice)
+                    emitPrice('TP', tpPrice)
+                } else {
+                    window.orderLinePriceTP.remove()
+                    window.orderLinePriceTP = null
+                    $('#take_profit').prop('checked', false)
+                    $('input[name="take_profit"]').val('0.0')
+                    $('input[name="take_profit"]').attr('disabled', 1)
+                    $('input[name="take_profit"]').closest('.complex-input').find('.price-plus,.price-minus').toggleClass('hidden', true)
+                }
+                setTimeout(() => {
+                    if (window.orderLinePriceSL) slPrice = window.orderLinePriceSL.getPrice()
+                    setPriceRange({...window.currentRecord, PriceTP: tpPrice, PriceSL: slPrice})
+                }, 100)
+            }, 100)
+        })
+
+        $('body').on('change', 'input#expiration', async function (e) {
+            if (this.checked) {
+                $('input[name="expiration"]').removeAttr('disabled')
+            } else {
+                $('input[name="expiration"]').attr('disabled', 1)
+                $('input[name="expiration"]').val('')
+            }
+        })
+
+        const showNotification = async (signal, title, req, res) => {
+            let errors = {
+                "10001": "Request is on the way",
+                "10002": "Request accepted",
+                "10003": "Request processed",
+                "10004": "Requote in response to the request",
+                "10005": "Prices in response to the request",
+                "10006": "Request rejected",
+                "10007": "Request canceled",
+                "10008": "An order placed as a result of the request",
+                "10009": "Request fulfilled",
+                "10010": "Request partially fulfilled",
+                "10011": "Common error of request",
+                "10012": "Request timed out",
+                "10013": "Invalid request",
+                "10014": "Invalid volume",
+                "10015": "Invalid price",
+                "10016": "Wrong stop levels or price",
+                "10017": "Trade is disabled",
+                "10018": "Market is closed",
+                "10019": "Not enough money",
+                "10020": "Price has changed",
+                "10021": "No price",
+                "10022": "Invalid order expiration",
+                "10023": "Order has been changed",
+                "10024": "Too many trade requests",
+                "10025": "Request does not contain changes",
+                "10026": "Autotrading disabled on the server",
+                "10027": "Autotrading disabled on the client side",
+                "10028": "Request blocked by the dealer",
+                "10029": "Modification failed due to order or position being close to market",
+                "10030": "Fill mode is not supported",
+                "10031": "No connection",
+                "10032": "Allowed only for real accounts",
+                "10033": "Reached the limit on the number of orders",
+                "10034": "Reached the volume limit",
+                "10035": "Invalid or prohibited order type",
+                "10036": "Position is already closed",
+                "10037": "Used for internal purposes",
+                "10038": "Volume to be closed exceeds the current volume of the position",
+                "10039": "Order to close the position already exists",
+                "10040": "The number of open positions is limited",
+                "10041": "Request rejected, order canceled",
+                "10042": "The request is rejected, because the only long positions are allowed",
+                "10043": "The request is rejected, because the only short positions are allowed",
+                "10044": "The request is rejected, because the only position closing is allowed",
+                "10045": "Position closure is not allowed by the FIFO rule",
+                "10046": "Opening of a position or placing of a pending order is not possible because hedge positions are prohibited",
+            }
+
+            let statusText = ''
+            let statusClass = 'success'
+            let orderPlaced = false
+            try {
+                let requestId = req?.success?.answer?.id
+                let resResult = res?.success[requestId][0]?.result
+                let resAnswer = res?.success[requestId][1]?.answer
+                if (resAnswer.Order === '0') {
+                    statusText = errors[resAnswer.ResultRetcode] || 'Unknown error occurred'
+                    statusClass = 'error'
+                } else {
+                    orderPlaced = true
+                    if (resAnswer.Action === '200') {
+                        // statusText = `Your Market Order has beed executed: #${resAnswer.Order} ${signal.direction.toUpperCase()} ${signal.lots} ${signal.symbol} at ${resAnswer.PriceOrder}`
+                        statusText = `#${resAnswer.Order} ${signal.direction.toUpperCase()} ${signal.lots} ${signal.symbol} at ${resAnswer.PriceOrder}`
+                        showAsyncAlert({
+                            class: "over",
+                            icon: 'success',
+                            title: 'EXECUTED',
+                            content: statusText,
+                            time: 3000
+                        })
+                    } else {
+                        // statusText = `Your Pending Order has beed placed: #${resAnswer.Order} ${signal.direction.toUpperCase()} ${signal.lots} ${signal.symbol} at ${resAnswer.PriceOrder}`
+                        statusText = `#${resAnswer.Order} ${signal.direction.toUpperCase()} ${signal.lots} ${signal.symbol} at ${resAnswer.PriceOrder}`
+                        showAsyncAlert({
+                            class: "over",
+                            icon: 'success',
+                            title: 'PLACED',
+                            content: statusText,
+                            time: 3000
+                        })
+                    }
+                    return 1
+                }
+            } catch(e) {
+                statusText = 'Something went wrong'
+                statusClass = 'error'
+            }
+
+            return await showAsyncPopup({
+                class: statusClass,
+                title: title,
+                content: statusText,
+                buttons: [{
+                    text: 'OK',
+                    class: orderPlaced ? 'yellow' : 'red',
+                    cta: true,
+                    action: () => orderPlaced ? 1 : 0
+                }, ]
+            })
+        }
+
+        const getTradeRequestResult = async (id) => {
+            let r3 = await internalRequest('/ai-tools/get/trade-request', {
+                session: window.session,
+                id: id
+            })
+            if (r3.success) {
+                return r3
+            }
+            return null
+        }
+
+        const submitTradeRequest = async(action, id = null, quick = null) => {
+            let loginSid = $('select.trading-account').val()
+            let record, symbol, selection, modify_item, type
+            if (!!quick) {
+                record = {
+                    Type: quick.type
+                }
+                symbol = {
+                    Symbol: quick.symbol,
+                    Digits: quick.digits
+                }
+                selection = quick.way // buy|sell
+                modify_item = null
+                type = quick.type // 0|1
+            } else {
+                record = !id ? window.currentRecord : (window.currentTradeData.find(d => d.Order === id) || window.currentTradeData.find(d => d.Position === id))
+                symbol = !id ? window.currentSymbol : record
+                selection = $('select.order-type').val()
+                modify_item = record.Order ? 'order' : 'position'
+                // type = formatOrderTypeBySelection(selection)
+                type = record.Type || record.Action
+
+            }
+
+            // const loading = await showAsyncPopup({
+            //     closeable: false,
+            //     icon: 'inprogress',
+            //     class: 'update',
+            //     title: 'Performing your request..',
+            //     content: 'Please wait a bit'
+            // }, true)
+
+            showAsyncAlert({
+                class: "over",
+                icon: 'success',
+                title: 'REQUEST',
+                content: 'Processing, please wait a bit...',
+                time: 3000
+            })
+
+            let formJson = {}
+
+            if (id) {
+                formJson['modify_item'] = modify_item,
+                formJson['modify_id'] = id
+            } else {
+                if (!!quick) {
+                    formJson = quick.formJson
+                } else {
+                    let form = $('form.trade-form')
+                    form.serializeArray().map(f => {
+                        formJson[f.name] = f.value
+                    })
+                }
+            }  
+
+            let data = {
+                action: action,
+                form: formJson,
+                record: record,
+                symbol: {
+                    name: symbol.Symbol,
+                    digits: symbol.Digits
+                },
+            }
+            const body = {
+                "tradeRequest": data,
+                "session": window.session
+            }
+
+            let r1 = await internalRequest(`/tvtrader/submit/trade/request/${loginSid}`, body)
+            let signal = {
+                symbol: symbol.Symbol,
+                lots: $('.complex-input .input-volume').val(),
+                direction: selection
+            }
+            let title = 'Trade Request Result'
+            if (action === 'close') {
+                signal.lots = Number(record.Volume) / 10000
+                signal.direction = 'CLOSE'
+            }
+            let content = ''
+            
+            if (r1.success) {
+                if (r1.success.retcode === '0 Done' && r1.success.answer[0] === 0) {
+                    if (action === 'cancel') {
+                        content = `${formJson['modify_item']} ${formJson['modify_id']} was deleted successfully`
+                    }
+                    showAsyncAlert({
+                        class: "over",
+                        icon: 'success',
+                        title: action.toUpperCase(),
+                        content: content,
+                        time: 3000
+                    })
+
+                    if (Number(type) <= 1) {
+                        $('.form-button.positions').click()
+                    } else {
+                        $('.form-button.orders').click()
+                    }
+                } else if (r1.success.retcode === '0 Done' && r1.success.answer?.Comment) {
+                    if (action === 'modify') {
+                        content = `${formJson['modify_item']} ${formJson['modify_id']} was updated successfully`
+                    }
+                    showAsyncAlert({
+                        class: "over",
+                        icon: 'success',
+                        title: action.toUpperCase(),
+                        content: content,
+                        time: 3000
+                    })
+                } else {
+                    await sleep(500)
+                    let status = await getTradeRequestResult(r1?.success?.answer?.id)
+                    let placed = await showNotification(signal, title, r1, status)
+                    if (placed === 1) {
+                        if (Number(type) <= 1) {
+                            $('.form-button.positions').click()
+                        } else {
+                            $('.form-button.orders').click()
+                        }
+                    }
+                }
+            } else {
+                console.log('Trade Request FAIL:', r1.errors)
+                showNotification(signal, title, r1)
+            }
+
+            // loading.close()
+        }
+
+        // let watchlistInterval = null
+        // let countUpdates = 0
+        const updateWatchlist = (data) => {
+            let keys = Object.keys(data)
+            if (keys?.length) {
+                keys.map(key => {
+                    let symbol = key
+                    let d = data[key]
+                    /*
+                        d = [
+                            0: 1760525400	datetime in seconds
+                            1: 112520.26	open
+                            2: 112571.94	high
+                            3: 112454.22	low
+                            4: 112493		close
+                            5: 1232			volume
+                            6: 112520.99	ask
+                            7: 112493		bid
+                            8: 279.9		spread
+                            9: 2			digits
+                            10: "-0.44"		daily change in %
+                        ]
+                    */
+                    let digits = d[9]
+                    let newBid = d[7]
+                    let newAsk = d[6]
+                    let newSpread = d[8] // (newAsk * 10**digits - newBid * 10**digits) / 10
+                    if (!newAsk) {
+                        digits = d[3]
+                        newBid = d[1]
+                        newAsk = d[0]
+                        newSpread = d[2]
+                    }
+                    let $view = $(`.favourite[data-name="${symbol}"]`)
+                    if ($view.length) {
+                        let changed = false
+                        try {
+                            let $bid = $view.find('.favourite-bid .bid')
+                            let $ask = $view.find('.favourite-ask .ask')
+                            let $spread = $view.find('.favourite-spread')
+                            let bidClass = ''
+                            let askClass = ''
+                            // if (countUpdates >= 1) {
+                                let oldBid = Number($bid.text())
+                                let oldAsk = Number($ask.text())
+                                let oldSpread = Number($spread.text())
+                                if (newBid > oldBid) {
+                                    bidClass = 'up'
+                                    changed = true
+                                }
+                                if (newBid < oldBid) {
+                                    bidClass = 'down'
+                                    changed = true
+                                }
+                                if (newAsk > oldAsk) {
+                                    askClass = 'up'
+                                    changed = true
+                                }
+                                if (newAsk < oldAsk) {
+                                    askClass = 'down'
+                                    changed = true
+                                }
+                            // }
+                            $bid.text(newBid.toFixed(digits))
+                            $ask.text(newAsk.toFixed(digits))
+                            if (bidClass) {
+                                $bid.attr('data-change', bidClass)
+                            }
+                            if (askClass) {
+                                $ask.attr('data-change', askClass)
+                            }
+                            if (!changed) {
+                                let bu = $bid.attr('data-unchanged') ? Number($bid.attr('data-unchanged')) : 1
+                                let au = $ask.attr('data-unchanged') ? Number($ask.attr('data-unchanged')) : 1
+                                $bid.attr('data-unchanged', bu + 1)
+                                $ask.attr('data-unchanged', au + 1)
+                                if (bu > 12) {
+                                    $bid.attr('data-change', '')
+                                }
+                                if (au > 12) {
+                                    $ask.attr('data-change', '')
+                                }
+                            } else {
+                                $bid.removeAttr('data-unchanged')
+                                $ask.removeAttr('data-unchanged')
+                            }
+                            $spread.text(newSpread.toFixed(1))
+                            // countUpdates++
+                            // if (countUpdates > 1) countUpdates = 0
+                        } catch (error) {}
+                    }
+                })
+            }
+        }
+        let unsubscribeViewWL = () => {}
+        const showFavourites = () => {
+            unsubscribeViewWL()          
+            window.favourites.sort((a, b) => a.localeCompare(b))
+            let $favs = window.favourites.map(f => {
+                let d = window.availableSymbols.find(s => s.Symbol === f)?.Digits
+                return `
+                    <div class="favourite" data-name="${f}" data-digits="${d}">
+                        <div class="favourite-name">
+                            <div class="favourite-symbol">${f}</div>
+                            <div class="favourite-volume"></div>
+                        </div>
+                        <div class="favourite-bid">
+                            <span class="fav-price-button bid">${(0).toFixed(Number(d))}</span>
+                            <span class="fav-price-label">SELL</span>
+                            <span class="fav-price-way">
+                                <svg width="24" height="24" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg"> <path d="M17 17L7 7M17 17L17 7M17 17L7 17" stroke="#111827" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/> </svg>
+                            </span>
+                        </div>
+                        <div class="favourite-spread">0.00</div>
+                        <div class="favourite-ask">
+                            <span class="fav-price-button ask">${(0).toFixed(Number(d))}</span>
+                            <span class="fav-price-label">BUY</span>
+                            <span class="fav-price-way">
+                                <svg width="24" height="24" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg"> <path d="M17 7L7 17M17 7H7M17 7V17" stroke="#111827" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/> </svg>
+                            </span>
+                        </div>
+                    </div>
+                `
+            })
+
+            let $favsList = `
+                <div class="favourites-table">
+                    <div class="favourites-table-header">
+                        <div>SYMBOL</div>
+                        <div>BID</div>
+                        <div>ASK</div>
+                    </div>
+                    <div class="favourites-table-body">
+                        ${$favs.join('')}
+                    </div>
+                </div>
+            `
+            $('.wl-favourites-container').html($favsList)
+            unsubscribeViewWL = subscribePrice('WL', updateWatchlist)
+
+            // if (watchlistInterval) clearInterval(watchlistInterval)
+            // let delay = 1000
+            // watchlistInterval = setInterval(async () => {
+            //     if (window.connectionLost) return
+            //     if (window.tradingAccountData) {
+            //         await requestUpdate('watchlist')
+            //     }
+            // }, delay)
+            // requestUpdate('watchlist')
+        }
+
+        $('body').on('click', '.favourite-bid,.favourite-ask', function (e) {
+            let $btn = $(e.currentTarget)
+            let $fav = $btn.closest('.favourite')
+            if ($fav.is('.quick-trade')) {
+                let d = {
+                    symbol: $fav.attr('data-name'),
+                    digits: $fav.attr('data-digits'),
+                    formJson: {
+                        execution_price: "1",
+                        modify_id: "",
+                        modify_item: "",
+                        modify_order: "",
+                        stop_price: "0.0",
+                        volume: $fav.find('input.input-volume').val(),
+                    }
+                }
+                if ($btn.is('.favourite-bid')) { // SELL
+                    d.way = 'sell'
+                    d.type = 1
+                    d.formJson["order-type"] = "Market Sell"
+                    d.formJson["selected-order-type"] = "sell"
+                } else if ($btn.is('.favourite-ask')) { // BUY
+                    d.way = 'buy'
+                    d.type = 0
+                    d.formJson["order-type"] = "Market Buy"
+                    d.formJson["selected-order-type"] = "buy"
+                }
+                submitTradeRequest('create', null, d)
+            }
+        })
+
+        $('body').on('click', '.favourite', function (e) {
+            let $fav = $(e.currentTarget)
+            let symbol = $fav.attr('data-name')
+            if (symbol) {
+                if (symbol !== window.currentSymbol?.Symbol) {
+                    $('.favourites-table').toggleClass('waiting', true)
+                    tvWidget.activeChart().setSymbol(symbol)
+                }
+                if (!$fav.is('.quick-trade')) {
+                    $('.favourite[data-name]').toggleClass('quick-trade', false)
+                    $fav.toggleClass('quick-trade', true)
+                    setTimeout(() => {
+                        const symbol = window.currentSymbol
+                        let priceDigits = symbol.Digits
+                        let contract = parseFloat(symbol.ContractSize)
+                        let min = toLots(symbol.VolumeMin)
+                        let max = toLots(symbol.VolumeMax)
+                        let step = toLots(symbol.VolumeStep)
+                        let volumeDigits = (min).toString().split('.')
+                        if (volumeDigits.length > 1) {
+                            volumeDigits = volumeDigits[1].length
+                        } else {
+                            volumeDigits = 0
+                        }
+                        let vols = []
+                        let base = min
+                        let defaultVolume = min.toFixed(volumeDigits)
+                        let defaultStep = step
+                        for (let i = 0; i < 5; i++) {
+                            let v1 = base
+                            let v2 = base + step * 1
+                            let v3 = base + step * 2
+                            let v4 = base + step * 4
+                            if (v1 <= max) vols.push(`<option value="${toVolume(v1)}">${v1.toFixed(volumeDigits)}</option>`)
+                            if (v2 <= max) vols.push(`<option value="${toVolume(v2)}">${v2.toFixed(volumeDigits)}</option>`)
+                            if (v3 <= max) vols.push(`<option value="${toVolume(v3)}">${v3.toFixed(volumeDigits)}</option>`)
+                            if (v4 <= max) vols.push(`<option value="${toVolume(v4)}">${v4.toFixed(volumeDigits)}</option>`)
+                            base *= 10
+                            step *= 10
+                        }
+
+                        let volumeHtml = `
+                            <div class="form-input form-group order-volume complex-input" data-min="${min}" data-max="${max}" data-step="${defaultStep}" data-contract="${contract}">
+                                <input class="input-volume" name="volume" type="text" value="${defaultVolume}"></input>
+                                <div class="form-input-controls">
+                                    <div class="volume-plus">
+                                        <svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg"> <path d="M6 15L12 9L18 15" stroke="#000000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" /> </svg>
+                                    </div>
+                                    <div class="volume-minus">
+                                        <svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg"> <path d="M6 9L12 15L18 9" stroke="#000000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" /> </svg>
+                                    </div>
+                                    <select class="select-volume">
+                                        ${vols.join('')}
+                                    </select>
+                                    <div class="over-select">
+                                        <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 20 20" fill="none"> <path d="M10.0007 10.8327C10.4609 10.8327 10.834 10.4596 10.834 9.99935C10.834 9.53911 10.4609 9.16602 10.0007 9.16602C9.54041 9.16602 9.16732 9.53911 9.16732 9.99935C9.16732 10.4596 9.54041 10.8327 10.0007 10.8327Z" stroke="#374151" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" /> <path d="M15.834 10.8327C16.2942 10.8327 16.6673 10.4596 16.6673 9.99935C16.6673 9.53911 16.2942 9.16602 15.834 9.16602C15.3737 9.16602 15.0007 9.53911 15.0007 9.99935C15.0007 10.4596 15.3737 10.8327 15.834 10.8327Z" stroke="#374151" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" /> <path d="M4.16732 10.8327C4.62755 10.8327 5.00065 10.4596 5.00065 9.99935C5.00065 9.53911 4.62755 9.16602 4.16732 9.16602C3.70708 9.16602 3.33398 9.53911 3.33398 9.99935C3.33398 10.4596 3.70708 10.8327 4.16732 10.8327Z" stroke="#374151" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" /> </svg>
+                                    </div>                       
+                                </div>
+                            </div>
+                        `
+                        $fav.find('.favourite-volume').html(volumeHtml)
+                        $('.complex-input .volume-plus').on('click', (e) => {
+                            e.preventDefault()
+                            let $ci = $(e.target).closest('.complex-input')
+                            let _min = Number($ci.attr('data-min'))
+                            let _max = Number($ci.attr('data-max'))
+                            let _step = Number($ci.attr('data-step'))
+                            let value = Number($ci.find('.input-volume').val())
+                            let newValue = value + _step
+                            if (newValue > _max) newValue = _max
+                            $ci.find('.input-volume').val(newValue.toFixed(volumeDigits))
+                        })
+                        $('.complex-input .volume-minus').on('click', (e) => {
+                            e.preventDefault()
+                            let $ci = $(e.target).closest('.complex-input')
+                            let _min = Number($ci.attr('data-min'))
+                            let _max = Number($ci.attr('data-max'))
+                            let _step = Number($ci.attr('data-step'))
+                            let value = Number($ci.find('.input-volume').val())
+                            let newValue = value - _step
+                            if (newValue < _min) newValue = _min
+                            $ci.find('.input-volume').val(newValue.toFixed(volumeDigits))
+                        })
+                        $('.complex-input .select-volume').on('change', (e) => {
+                            e.preventDefault()
+                            let $ci = $(e.target).closest('.complex-input')
+                            let _min = Number($ci.attr('data-min'))
+                            let _max = Number($ci.attr('data-max'))
+                            let _step = Number($ci.attr('data-step'))
+                            let value = Number($ci.find('.select-volume').val())
+                            let newValue = toLots(value)
+                            $ci.find('.input-volume').val(newValue.toFixed(volumeDigits))
+                        })
+                        let inputChangeTimeout = null
+                        $('.complex-input .input-volume').on('change', (e) => {
+                            e.preventDefault()
+                            if (inputChangeTimeout) clearTimeout(inputChangeTimeout)
+                            inputChangeTimeout = setTimeout(() => {
+                            let $ci = $(e.target).closest('.complex-input')
+                            let _min = Number($ci.attr('data-min'))
+                            let _max = Number($ci.attr('data-max'))
+                            let _step = Number($ci.attr('data-step'))
+                            let value = Number($ci.find('.input-volume').val())
+                                let newValue = value
+                                if (isNaN(value)) value = _min;
+                                newValue = _min
+                                if (value > _max) newValue = _max
+                                if (value < _min) newValue = _min
+                                if (value % _step !== 0) {
+                                    newValue = Math.floor(value / _step) * _step
+                                }
+                                if (newValue !== value) {
+                                    $ci.find('.input-volume').val(newValue.toFixed(volumeDigits))
+                                }
+                            }, 1500)
+                        })
+
+                    }, 500)
+                }
+            }
+        })
+
+        const hideFavourites = () => {
+            unsubscribeViewWL()
+        }
+
+        const checkAvailableFavourites = () => {
+            const availableSet = new Set(window.availableSymbols.map(s => s.Symbol || s))
+            window.favourites = window.favourites.map(fav => {
+                if (availableSet.has(fav)) return fav
+                if (availableSet.has(fav + 's')) return fav + 's'
+                if (fav.endsWith('s') && availableSet.has(fav.slice(0, -1))) return fav.slice(0, -1)
+                console.error('unavailable symbol for this account:', fav)
+                return null
+            })
+            window.favourites = window.favourites.filter(fav => !!fav)
+            localStorage.setItem('watchlist_favourites', JSON.stringify(window.favourites))
+        }
+
+        const loadFavourites = () => {
+            if (!window.favourites) window.favourites = []
+            let storedFavourites = localStorage.getItem('watchlist_favourites')
+            if (storedFavourites) {
+                storedFavourites = JSON.parse(storedFavourites)
+            } else {
+                storedFavourites = [window.currentSymbol.Symbol]
+            }
+            window.favourites = storedFavourites
+            checkAvailableFavourites()
+        }
+
+        const addToFavourites = (symbol, remove = false) => {
+            if (!window.favourites) window.favourites = []
+            if (!symbol || (!remove && window.favourites.includes(symbol))) return
+            if (remove) {
+                window.favourites = window.favourites.filter(f => f !== symbol)
+            } else {
+                window.favourites.push(symbol)
+                window.favourites.sort((a, b) => a.localeCompare(b))
+            }
+            localStorage.setItem('watchlist_favourites', JSON.stringify(window.favourites))
+        };
+
+        window.constructFavourites = async () => {
+            loadFavourites()
+            let categories = await makeApiRequest("categories")
+            let symbols = await makeApiRequest("symbols")
+            let all = []
+            let $categories = categories.map(c => {
+                let $symbols = symbols.Data[c].pairs.sort((a, b) => a.symbol.localeCompare(b.symbol))
+                let added = 0 // number symbols already added to favourites
+                let total = $symbols.length
+                $symbols = $symbols.map(s => {
+                    all.push({
+                        symbol: s.symbol,
+                        description: s.description
+                    })
+                    let isFavourite = window.favourites.includes(s.symbol)
+                    if (isFavourite) added++
+                    return `
+                        <div class="list-symbol" data-name="${s.symbol}">
+                            <div class="list-symbol-name">
+                                <div class="list-symbol-ticker">${s.symbol}</div>
+                                <div class="list-symbol-description">${s.description}</div>
+                            </div>
+                            <div class="list-symbol-switch">
+                                <div class="notification-block">
+                                    <div class="label">
+                                        <label class="switch-checkbox">
+                                            <input type="checkbox" ${isFavourite ? 'checked' : ''}>
+                                            <span class="slider"></span>
+                                        </label>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                    `
+                })
+                return `
+                    <div class="symbols-category" data-name="${c}">
+                        <div class="symbols-category-name">
+                            <span class="back"><</span>
+                            <span class="name">${c}</span>
+                            <span class="count">
+                                <span class="added">${added}</span>
+                                <span class="slash">/</span>
+                                <span class="total">${total}</span>
+                            </span>
+                        </div>
+                        <div class="symbols-category-list">
+                            ${$symbols.join('')}
+                        </div>
+                    </div>
+                `
+            })
+
+            let $all = all.sort((a, b) => a.symbol.localeCompare(b.symbol)).map(a => {
+                let isFavourite = window.favourites.includes(a.symbol)
+                return `
+                    <div class="all-symbol" data-name="${a.symbol}">
+                        <div class="all-symbol-name">
+                            <div class="all-symbol-ticker">${a.symbol}</div>
+                            <div class="all-symbol-description">${a.description}</div>
+                        </div>
+                        <div class="all-symbol-switch">
+                            <div class="notification-block">
+                                <div class="label">
+                                    <label class="switch-checkbox">
+                                        <input type="checkbox" ${isFavourite ? 'checked' : ''}>
+                                        <span class="slider"></span>
+                                    </label>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                `
+            })
+
+            const $watchlist = $(`
+                <div class="watchlist-container">
+                    <div class="watchlist-toggler">
+                        <svg width="24" height="24" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path d="M15 7H7v2h8V7ZM7 15h5v2H7v-2ZM17 11H7v2h10v-2Z"></path><path fill-rule="evenodd" clip-rule="evenodd" d="M19 3a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h14Zm-1 2a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1h12Z"></path></svg>
+                    </div>
+                    <div class="watchlist">
+                        <div class="wl-search-container">
+                            <div class="form-input form-group symbol-search">
+                                <input class="input" name="search_symbol" type="text" />
+                                <div class="search-button find">
+                                    <svg width="24" height="24" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+                                        <path d="M21.0004 21.0004L16.6504 16.6504M11 7C13.2091 7 15 8.79086 15 11M19 11C19 15.4183 15.4183 19 11 19C6.58172 19 3 15.4183 3 11C3 6.58172 6.58172 3 11 3C15.4183 3 19 6.58172 19 11Z" stroke="#111827" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+                                    </svg>
+                                </div>
+                                <div x class="search-button close">
+                                    <svg width="24" height="24" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+                                        <path d="M18 6L6 18M6 6L18 18" stroke="#111827" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+                                    </svg>
+                                </div>
+                            </div>
+                        </div>
+                        <div x class="wl-symbols-container no-input">
+                            ${$categories.join('')}
+                        </div>
+                        <div x class="wl-filter-container">
+                            <div class="symbols-category always-opened">
+                                <div class="symbols-category-list">
+                                    ${$all.join('')}
+                                </div>
+                            </div>
+                        </div>
+                        <div class="wl-favourites-container"></div>
+                    </div>
+                </div>
+            `)
+            $('div.page-container').append($watchlist)
+
+            function applyWatchlistClass() {
+                const $main = $('main')
+                if (window.watchlistActive) {
+                    $main.addClass('watchlist-content')
+                    showFavourites()
+                } else {
+                    $main.removeClass('watchlist-content')
+                    hideFavourites()
+                }
+            }
+
+            $('body').off('click', '.watchlist-toggler').on('click', '.watchlist-toggler', () => {
+            window.watchlistActive = !window.watchlistActive
+            applyWatchlistClass()
+            if (!$('body main').is('.watchlist-content')) {
+                $('.search-button.close').click()                 
+            }
+            })
+            /*
+            $('body').on('click', '.watchlist-toggler', () => {
+                $('body main').toggleClass('watchlist-content')
+                if ($('body main').hasClass('watchlist-content')) {
+                    showFavourites()
+                } else {
+                    hideFavourites()
+                }
+                if (!$('body main').is('.watchlist-content')) {
+                    $('.search-button.close').click()                 
+                }
+            })
+           */
+            $('body').on('focusin', 'input[name="search_symbol"]', async () => {
+                $('.search-button.find').attr('x', 1)
+                $('.search-button.close').removeAttr('x')
+                $('.wl-favourites-container').attr('x', 1)
+                $('.wl-symbols-container').removeAttr('x')
+                hideFavourites()
+            })
+            $('body').on('input', 'input[name="search_symbol"]', async () => {
+                let value = $('input[name="search_symbol"]').val()
+                if (!value) {
+                    $('.wl-symbols-container').toggleClass('no-input', true)
+                    $('.wl-filter-container').attr('x', 1)
+                } else {
+                    $('.wl-symbols-container').toggleClass('no-input', false)
+                    $('.wl-filter-container').removeAttr('x')
+                    $('.all-symbol').toggleClass('hide', false)
+                    $('.all-symbol').each(function (e, i) {
+                        if (!$(this).attr('data-name').toLowerCase().startsWith(value.toLowerCase())) {
+                            $(this).toggleClass('hide', true)
+                        }
+                    })
+                }
+            })
+            $('body').on('click', '.search-button.find', () => {
+                $('input[name="search_symbol"]').focus()
+                $('input[name="search_symbol"]').focusin()
+            })
+            $('body').on('click', '.search-button.close', () => {
+                $('.search-button.close').attr('x', 1)
+                $('.search-button.find').removeAttr('x')
+                $('.wl-favourites-container').removeAttr('x')
+                $('.wl-symbols-container').attr('x', 1)
+                $('input[name="search_symbol"]').val('')
+                $('.wl-symbols-container').toggleClass('no-input', true)
+                $('.wl-filter-container').attr('x', 1)
+                $('.symbols-category').toggleClass('opened', false)
+                $('.symbols-category').toggleClass('hide', false)
+                showFavourites()
+            })
+              $('body').off('click', '.symbols-category').on('click', '.symbols-category', (e) => {
+                let $e = $(e.currentTarget)
+                if ($e.is('.opened')) {
+                    $('.symbols-category').toggleClass('opened', false)
+                    $('.symbols-category').toggleClass('hide', false)
+                } else {
+                    let name = $e.attr('data-name')
+                    $('.symbols-category').toggleClass('hide', true)
+                    $e.toggleClass('hide', false)
+                    $e.toggleClass('opened', true)
+                }
+            })
+            $('body').on('click', '.list-symbol, .all-symbol', (e) => {
+                let $e = $(e.currentTarget)
+                if ($(e.target).is('span.slider') || $(e.target).is('input')) {
+                    e.stopPropagation()
+                    e.cancelBubble = true
+                    if ($(e.target).is('input')) {
+                        let checked = $(e.target)[0].checked
+                        let symbol = $(e.target).closest('.list-symbol').attr('data-name')
+                        if (!symbol) symbol = $(e.target).closest('.all-symbol').attr('data-name')
+                        if (symbol) {
+                            addToFavourites(symbol, !checked)
+                            if ($(e.target).closest('.list-symbol').length) {
+                                let $category = $(e.target).closest('.symbols-category.opened')
+                                let $added = $category.find('.symbols-category-name .count .added')
+                                if ($added.length) {
+                                    let val = $added.text()
+                                    let newVal = Number(val) + (checked ? 1 : -1)
+                                    $added.text(newVal)
+                                }
+                                $(`.all-symbol[data-name="${symbol}"]`).find('input[type="checkbox"]')[0].checked = checked
+                            } else if ($(e.target).closest('.all-symbol').length) {
+                                let $ls = $(`.list-symbol[data-name="${symbol}"]`)
+                                let $category = $ls.closest('.symbols-category')
+                                let $added = $category.find('.symbols-category-name .count .added')
+                                if ($added.length) {
+                                    let val = $added.text()
+                                    let newVal = Number(val) + (checked ? 1 : -1)
+                                    $added.text(newVal)
+                                }
+                                $ls.find('input[type="checkbox"]')[0].checked = checked
+                            }
+                        }
+                    }
+                } else {
+                    e.stopPropagation()
+                    e.cancelBubble = true
+                }
+            })
+        }
+    })
+</script>
